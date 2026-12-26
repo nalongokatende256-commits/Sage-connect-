@@ -1,0 +1,60 @@
+{
+  "companies": [
+    {
+      "id": "comp-5874c465",
+      "name": "Apex",
+      "industry": "Retail",
+      "createdAt": "2026-12-16T11:41:07.516Z",
+      "createdByMemberId": "mem-78613e52"
+    }
+  ],
+  "members": [
+    {
+      "id": "mem-78613e52",
+      "companyId": "comp-5874c465",
+      "fullName": "Katende Abdallah",
+      "loginId": "abdallahkatende319@gmail.com",
+      "role": "Founder",
+      "passwordHash": "d2fa77af259830ab9dfcf610f56758c0:53bb3f92d1cedb6af3d1b0e03aef0bc5dd49fc14137c4b6cfa8508d9a17f1469c1b082b97e17113134422a95bb1fc331148dce3f14792d9c7068b42b4e5df923",
+      "color": "#3b82f6",
+      "createdAt": "2026-12-16T11:41:07.583Z"
+    }
+  ],
+  "messages": [],
+  "workspaces": {
+    "comp-5874c465": {
+      "documents": [
+        {
+          "id": "doc-1797421513267",
+          "title": "Just",
+          "contentHtml": "<h2>Just</h2><p>Hi</p>",
+          "blocks": [],
+          "updatedAt": "2026-12-16T11:45:13.267Z"
+        },
+        {
+          "id": "doc-1797421317944",
+          "title": "Document 1",
+          "contentHtml": "",
+          "blocks": [],
+          "updatedAt": "2026-12-16T11:41:57.944Z"
+        }
+      ],
+      "learnModules": [],
+      "quizQuestions": [],
+      "quizBestScores": {},
+      "stories": [],
+      "groups": [],
+      "tasks": [],
+      "marketplace": [],
+      "helpPosts": [],
+      "announcements": [],
+      "jobOpenings": [],
+      "expenses": [],
+      "habits": [],
+      "flashcards": [],
+      "events": [],
+      "healthLogs": {},
+      "memberSettings": {}
+    }
+  }
+}

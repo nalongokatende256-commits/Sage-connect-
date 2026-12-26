@@ -1,0 +1,6 @@
+{
+  "name": "Billionaire App - Vibrant Edition",
+  "description": "All-in-one vibrant mobile productivity, learning, community, and interactive widget document workspace.",
+  "requestFramePermissions": ["microphone", "camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

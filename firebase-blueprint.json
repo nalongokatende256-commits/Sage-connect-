@@ -1,0 +1,536 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public directory card for a signed-in user without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "bio": { "type": "string", "maxLength": 280 },
+        "activeOrgId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "initials", "color", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Strictly owner-only PII and preferences document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "systemActive": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "compactMode": { "type": "boolean" },
+        "showPresence": { "type": "boolean" },
+        "locationSharingEnabled": { "type": "boolean" },
+        "clearedCallsBefore": { "type": "string", "maxLength": 40 },
+        "presenceStatus": { "type": "string", "maxLength": 20 },
+        "mutedThreadIds": { "type": "array" },
+        "blockedMemberIds": { "type": "array" },
+        "savedMessages": { "type": "array" },
+        "hiddenCallIds": { "type": "array" },
+        "hiddenMessageIds": { "type": "array" },
+        "clearedThreadsBefore": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "systemActive", "soundEnabled", "updatedAt"]
+    },
+    "DirectoryLookup": {
+      "title": "DirectoryLookup",
+      "description": "Privacy-preserving SHA-256 contact lookup pointing to a user UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "initials", "color", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Company or community organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "industry": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 300 },
+        "visibility": { "type": "string", "enum": ["directory", "private"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "industry", "visibility", "createdBy", "memberCount", "createdAt", "updatedAt"]
+    },
+    "OrgMember": {
+      "title": "OrgMember",
+      "description": "Organization membership record with role, position, and department assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "role": { "type": "string", "enum": ["Founder", "Admin", "Manager", "Member"] },
+        "position": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "bio": { "type": "string", "maxLength": 280 },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "displayName", "initials", "color", "role", "position", "joinedAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Department inside an organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "leadUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CommunityGroup": {
+      "title": "CommunityGroup",
+      "description": "Public or private team group with permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "canPost": { "type": "string", "enum": ["all", "admins_only"] },
+        "canInvite": { "type": "string", "enum": ["all", "admins_only"] },
+        "allowMedia": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "visibility", "canPost", "canInvite", "allowMedia", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Membership and admin status within a group.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "groupId", "role", "displayName", "addedBy", "joinedAt"]
+    },
+    "GroupPost": {
+      "title": "GroupPost",
+      "description": "Message posted in a team group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorUid", "authorName", "text", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Organization or department announcement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "audience": { "type": "string", "maxLength": 128 },
+        "pinned": { "type": "boolean" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "title", "message", "audience", "pinned", "authorUid", "authorName", "createdAt"]
+    },
+    "ProjectBoard": {
+      "title": "ProjectBoard",
+      "description": "Project board organizing tasks and progress.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TaskRecord": {
+      "title": "TaskRecord",
+      "description": "Assigned task with deadline, progress, and reminder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "column": { "type": "string", "enum": ["todo", "in_progress", "review", "done"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 600 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "assigneeUid": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 80 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "reminderMinutes": { "type": "integer" },
+        "progress": { "type": "integer" },
+        "done": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "boardId", "column", "title", "priority", "progress", "done", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Organization calendar event or deadline schedule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "location": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["meeting", "deadline", "milestone", "reminder"] },
+        "reminderMinutes": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "title", "date", "category", "createdBy", "createdAt"]
+    },
+    "DirectThread": {
+      "title": "DirectThread",
+      "description": "Private 1-on-1 conversation strictly accessible only by the two participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "participantA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participants": { "type": "array" },
+        "lastMessagePreview": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantA", "participantB", "participants", "createdAt", "updatedAt"]
+    },
+    "DirectMessageRecord": {
+      "title": "DirectMessageRecord",
+      "description": "Private direct message inside a 2-participant thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "recipientUid", "text", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Private 1-on-1 WebRTC video/audio call signaling session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participants": { "type": "array" },
+        "mode": { "type": "string", "enum": ["video", "audio"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "declined", "missed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callerUid", "calleeUid", "participants", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "UserContact": {
+      "title": "UserContact",
+      "description": "Owner-only saved personal contact entry with optional matched Sage Connect user UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "matchedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "phone", "createdAt", "updatedAt"]
+    },
+    "LiveLocation": {
+      "title": "LiveLocation",
+      "description": "Ephemeral live GPS coordinates shared only while System On and device location permission are active.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "systemActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "initials", "color", "lat", "lng", "systemActive", "updatedAt"]
+    },
+    "AccountingConfig": {
+      "title": "AccountingConfig",
+      "description": "Organization-level Sage Count currency, fiscal start day, approval gate threshold, and auto-split settings.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "baseCurrency": { "type": "string", "enum": ["UGX", "USD", "KES", "TZS", "EUR", "GBP"] },
+        "fiscalStartDay": { "type": "integer" },
+        "approvalThreshold": { "type": "number" },
+        "autoSplitEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "baseCurrency", "fiscalStartDay", "approvalThreshold", "autoSplitEnabled", "updatedAt"]
+    },
+    "LedgerAccount": {
+      "title": "LedgerAccount",
+      "description": "Real wallet (cash, bank, mobile money) or virtual reserved vault/envelope tied to a company.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["cash", "bank", "mobile_money", "vault"] },
+        "openingBalance": { "type": "number" },
+        "parentAccountId": { "type": "string", "maxLength": 128 },
+        "autoSplitPct": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "type", "openingBalance", "archived", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BudgetLine": {
+      "title": "BudgetLine",
+      "description": "Stamped budget cap and alert threshold for an expense category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "period": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "limitAmount": { "type": "number" },
+        "alertPct": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "category", "period", "limitAmount", "alertPct", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LedgerInvoice": {
+      "title": "LedgerInvoice",
+      "description": "Customer credit invoice / IOU supporting partial payments without deletion.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["unpaid", "partial", "paid", "void"] },
+        "voidReason": { "type": "string", "maxLength": 240 },
+        "voidedBy": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "invoiceNumber", "customerName", "accountId", "category", "totalAmount", "paidAmount", "dueDate", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "LedgerTransaction": {
+      "title": "LedgerTransaction",
+      "description": "Append-only ledger transaction with separated source wallet, direction, and category/budget stamp.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toAccountId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["in", "out", "transfer"] },
+        "inflowClass": { "type": "string", "enum": ["sales", "invoice_payment", "capital_equity", "loan_liability", "adjustment", "reversal"] },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "budgetId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "pending_approval", "cleared", "void"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "receiptUrl": { "type": "string", "maxLength": 500 },
+        "note": { "type": "string", "maxLength": 300 },
+        "isReversal": { "type": "boolean" },
+        "reversesTxId": { "type": "string", "maxLength": 128 },
+        "voidedByTxId": { "type": "string", "maxLength": 128 },
+        "voidReason": { "type": "string", "maxLength": 240 },
+        "voidedBy": { "type": "string", "maxLength": 128 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedByName": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "accountId", "type", "amount", "category", "status", "reference", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "ReconciliationCheckpoint": {
+      "title": "ReconciliationCheckpoint",
+      "description": "Immutable reconciliation record comparing app wallet balance to physical/bank/MoMo statement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "bookBalance": { "type": "number" },
+        "actualBalance": { "type": "number" },
+        "variance": { "type": "number" },
+        "adjustmentTxId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "reconciledBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reconciledByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "accountId", "accountName", "bookBalance", "actualBalance", "variance", "note", "reconciledBy", "reconciledByName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public directory card for a user."
+    },
+    "/users/{uid}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only private profile (email, phone, preferences)."
+    },
+    "/users/{uid}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/UserContact" },
+      "description": "Owner-only saved personal contacts and Sage Connect user links."
+    },
+    "/directoryIndex/{hashId}": {
+      "schema": { "$ref": "#/entities/DirectoryLookup" },
+      "description": "Direct-get SHA-256 contact matching lookup without exposing PII."
+    },
+    "/orgs/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Organization header and directory metadata."
+    },
+    "/orgs/{orgId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Organization membership, roles, positions, and department links."
+    },
+    "/orgs/{orgId}/departments/{deptId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Organization departments."
+    },
+    "/orgs/{orgId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/CommunityGroup" },
+      "description": "Public and private community groups with permission settings."
+    },
+    "/orgs/{orgId}/groups/{groupId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Group membership and group admin assignments."
+    },
+    "/orgs/{orgId}/groups/{groupId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/GroupPost" },
+      "description": "Group posts governed by group membership and posting permissions."
+    },
+    "/orgs/{orgId}/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Organization announcements."
+    },
+    "/orgs/{orgId}/boards/{boardId}": {
+      "schema": { "$ref": "#/entities/ProjectBoard" },
+      "description": "Project boards inside an organization."
+    },
+    "/orgs/{orgId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecord" },
+      "description": "Tasks with assignees, deadlines, progress, and reminders."
+    },
+    "/orgs/{orgId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Organization calendar events."
+    },
+    "/dmThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/DirectThread" },
+      "description": "Private 2-person direct message thread metadata."
+    },
+    "/dmThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessageRecord" },
+      "description": "Private 2-person direct messages readable and writable ONLY by the two participants."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Private 2-person WebRTC video and audio call signaling."
+    },
+    "/locations/{uid}": {
+      "schema": { "$ref": "#/entities/LiveLocation" },
+      "description": "Live user GPS coordinates deleted immediately when System On or Location Sharing is turned off."
+    },
+    "/orgs/{orgId}/accountingConfig/{docId}": {
+      "schema": { "$ref": "#/entities/AccountingConfig" },
+      "description": "Company-isolated Sage Count currency, fiscal start day, and approval gate settings."
+    },
+    "/orgs/{orgId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/LedgerAccount" },
+      "description": "Company-isolated wallets (cash, bank, mobile money) and virtual vaults/envelopes."
+    },
+    "/orgs/{orgId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/BudgetLine" },
+      "description": "Company-isolated stamped budget lines and alert thresholds."
+    },
+    "/orgs/{orgId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/LedgerInvoice" },
+      "description": "Company-isolated credit invoices supporting partial payments without deletion."
+    },
+    "/orgs/{orgId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/LedgerTransaction" },
+      "description": "Company-isolated append-only accounting ledger with void/reversal entries."
+    },
+    "/orgs/{orgId}/reconciliations/{recId}": {
+      "schema": { "$ref": "#/entities/ReconciliationCheckpoint" },
+      "description": "Company-isolated immutable reconciliation checkpoints."
+    }
+  }
+}
