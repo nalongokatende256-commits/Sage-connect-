@@ -62,6 +62,7 @@ export interface MemberProfile {
   companyId: string;
   fullName: string;
   loginId: string;
+  username?: string;
   phone?: string;
   bio?: string;
   photoUrl?: string;

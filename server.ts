@@ -4,12 +4,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import JSZip from 'jszip';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+let serverSupabaseClient: SupabaseClient | null = null;
+function getServerSupabase(): SupabaseClient | null {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (
+    !url ||
+    !serviceKey ||
+    !url.startsWith('https://') ||
+    url.includes('YOUR_PROJECT_REF') ||
+    serviceKey.includes('MY_SUPABASE_')
+  ) {
+    return null;
+  }
+  if (!serverSupabaseClient) {
+    serverSupabaseClient = createClient(url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return serverSupabaseClient;
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const DB_FILE = path.join(DATA_DIR, 'company-db.json');
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, 'session-secret');
+function loadOrCreateSessionSecret(): string {
+  const fromEnv = (process.env.SESSION_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+const SESSION_SECRET = loadOrCreateSessionSecret();
+const SESSION_COOKIE_NAME = 'sage_session';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 365; // 1 year — stays logged in until explicit logout
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -42,8 +82,15 @@ function cleanTextForSpeech(text: string): string {
 
 interface StoredCompany {
   id: string;
+  companyCode?: string;
   name: string;
   industry: string;
+  location?: string;
+  description?: string;
+  website?: string;
+  contactPhone?: string;
+  email?: string;
+  logoDataUrl?: string;
   createdAt: string;
   createdByMemberId: string;
 }
@@ -53,12 +100,30 @@ interface StoredMember {
   companyId: string;
   fullName: string;
   loginId: string;
+  username?: string;
+  secretId?: string;
+  email?: string;
   phone?: string;
   bio?: string;
   role: 'Founder' | 'Executive' | 'Manager' | 'Member';
   position?: string;
   passwordHash: string;
   color: string;
+  createdAt: string;
+}
+
+interface StoredApplication {
+  id: string;
+  companyId: string;
+  companyName: string;
+  applicantMemberId: string;
+  applicantSecretId: string;
+  fullName: string;
+  positionApplied: string;
+  phone?: string;
+  email?: string;
+  coverLetter?: string;
+  status: 'pending' | 'reviewing' | 'accepted' | 'declined';
   createdAt: string;
 }
 
@@ -95,11 +160,96 @@ interface CompanyWorkspaceData {
   memberContacts: Record<string, { id: string; name: string; phone: string; email?: string }[]>;
 }
 
+interface StoredGlobalUsername {
+  userId: string;
+  username: string;
+  displayName: string;
+  initials: string;
+  color: string;
+  updatedAt: string;
+}
+
+interface StoredVersusInvite {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  inviteCode: string;
+  fromUserId: string;
+  fromName: string;
+  fromUsername: string;
+  fromColor: string;
+  toUserId: string;
+  toUsername: string;
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  createdAt: string;
+  respondedAt?: string;
+}
+
 interface DatabaseSchema {
   companies: StoredCompany[];
   members: StoredMember[];
   messages: DirectMessage[];
   workspaces: Record<string, CompanyWorkspaceData>;
+  applications?: StoredApplication[];
+  collabRooms?: StoredCollabRoom[];
+  globalUsernames?: Record<string, StoredGlobalUsername>;
+  versusInvites?: StoredVersusInvite[];
+}
+
+interface StoredCollabRoom {
+  id: string;
+  inviteCode: string;
+  companyId: string;
+  title: string;
+  mode: 'versus' | 'solo' | 'private' | 'public';
+  maxParticipants: number;
+  canvasType: 'blank' | 'grid' | 'template';
+  hostId: string;
+  hostName: string;
+  participants: {
+    id: string;
+    name: string;
+    initials: string;
+    color: string;
+    role: 'host' | 'participant';
+    micOn: boolean;
+    isSpeaking: boolean;
+    lastSeenAt: number;
+  }[];
+  slides: Record<string, unknown>[];
+  partnerCanvases: Record<string, Record<string, unknown>[]>;
+  proposals: {
+    id: string;
+    slideIdx: number;
+    authorId: string;
+    authorName: string;
+    field: 'title' | 'subtitle' | 'body' | 'theme' | 'add_note' | 'add_element' | 'slide_add';
+    summary: string;
+    newValue: unknown;
+    previousValue?: unknown;
+    status: 'pending' | 'accepted' | 'rejected';
+    createdAt: string;
+    decidedAt?: string;
+    decidedBy?: string;
+  }[];
+  chat: {
+    id: string;
+    authorId: string;
+    authorName: string;
+    authorColor: string;
+    text: string;
+    kind: 'message' | 'system';
+    createdAt: string;
+  }[];
+  versions: {
+    id: string;
+    label: string;
+    authorName: string;
+    createdAt: string;
+    slides: Record<string, unknown>[];
+  }[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 function emptyWorkspace(): CompanyWorkspaceData {
@@ -137,9 +287,25 @@ function readDb(): DatabaseSchema {
       members: Array.isArray(parsed.members) ? parsed.members : [],
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
       workspaces: parsed.workspaces && typeof parsed.workspaces === 'object' ? parsed.workspaces : {},
+      applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+      collabRooms: Array.isArray(parsed.collabRooms) ? parsed.collabRooms : [],
+      globalUsernames:
+        parsed.globalUsernames && typeof parsed.globalUsernames === 'object'
+          ? parsed.globalUsernames
+          : {},
+      versusInvites: Array.isArray(parsed.versusInvites) ? parsed.versusInvites : [],
     };
   } catch {
-    return { companies: [], members: [], messages: [], workspaces: {} };
+    return {
+      companies: [],
+      members: [],
+      messages: [],
+      workspaces: {},
+      applications: [],
+      collabRooms: [],
+      globalUsernames: {},
+      versusInvites: [],
+    };
   }
 }
 
@@ -166,6 +332,184 @@ function verifyPassword(password: string, stored: string): boolean {
   const actual = crypto.scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
+}
+
+// Cryptographically random, collision-checked 15-digit Secret Numbers (formatted XXXXX-XXXXX-XXXXX)
+const SECRET_CODE_TTL_MS = 3 * 60 * 1000;
+
+function normalizeSecretId(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '');
+}
+
+function normalizeFullName(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function format15DigitCode(digits: string): string {
+  const clean = digits.replace(/\D/g, '');
+  if (clean.length !== 15) return digits;
+  return `${clean.slice(0, 5)}-${clean.slice(5, 10)}-${clean.slice(10, 15)}`;
+}
+
+function generate15DigitRaw(): string {
+  // First digit 1-9 so leading zeros never get lost when users write/type it
+  let out = String(crypto.randomInt(1, 10));
+  for (let i = 1; i < 15; i++) {
+    out += String(crypto.randomInt(0, 10));
+  }
+  return out;
+}
+
+function generateUniqueSecretId(existingIds: Set<string>): string {
+  const normalizedExisting = new Set<string>();
+  existingIds.forEach((id) => normalizedExisting.add(normalizeSecretId(id)));
+  for (let i = 0; i < 60; i++) {
+    const raw = generate15DigitRaw();
+    if (!normalizedExisting.has(raw) && !pendingRawCodes.has(raw)) {
+      return format15DigitCode(raw);
+    }
+  }
+  return format15DigitCode(generate15DigitRaw());
+}
+
+interface PendingSecretCode {
+  ticket: string;
+  secretId: string;
+  rawDigits: string;
+  issuedAt: number;
+  expiresAt: number;
+  ip: string;
+}
+
+const pendingIssuedCodes = new Map<string, PendingSecretCode>();
+const pendingRawCodes = new Set<string>();
+
+function pruneExpiredIssuedCodes(now = Date.now()): void {
+  for (const [ticket, entry] of pendingIssuedCodes.entries()) {
+    if (now > entry.expiresAt) {
+      pendingIssuedCodes.delete(ticket);
+      pendingRawCodes.delete(entry.rawDigits);
+    }
+  }
+}
+
+function issueNewSecretCode(ip: string, existingIds: Set<string>): PendingSecretCode {
+  const now = Date.now();
+  pruneExpiredIssuedCodes(now);
+  const secretId = generateUniqueSecretId(existingIds);
+  const rawDigits = normalizeSecretId(secretId);
+  const ticket = crypto.randomBytes(24).toString('base64url');
+  const entry: PendingSecretCode = {
+    ticket,
+    secretId,
+    rawDigits,
+    issuedAt: now,
+    expiresAt: now + SECRET_CODE_TTL_MS,
+    ip,
+  };
+  pendingIssuedCodes.set(ticket, entry);
+  pendingRawCodes.add(rawDigits);
+  return entry;
+}
+
+function consumeIssuedCodeTicket(
+  ticket: string
+): { ok: true; secretId: string } | { ok: false; error: string } {
+  const cleanTicket = String(ticket || '').trim();
+  const now = Date.now();
+  const entry = pendingIssuedCodes.get(cleanTicket);
+  if (!cleanTicket || !entry) {
+    pruneExpiredIssuedCodes(now);
+    return {
+      ok: false,
+      error: 'Your 15-digit secret code expired after 3 minutes. Please request a new code.',
+    };
+  }
+  pendingIssuedCodes.delete(cleanTicket);
+  pendingRawCodes.delete(entry.rawDigits);
+  if (now > entry.expiresAt) {
+    return {
+      ok: false,
+      error: 'Your 15-digit secret code expired after 3 minutes. Please request a new code.',
+    };
+  }
+  return { ok: true, secretId: entry.secretId };
+}
+
+// Per-IP limiter for code issuance (prevent spamming the in-memory map)
+const codeIssueHistory = new Map<string, number[]>();
+function canIssueSecretCode(ip: string): boolean {
+  const now = Date.now();
+  const recent = (codeIssueHistory.get(ip) || []).filter((t) => now - t < 60_000);
+  if (recent.length >= 25) {
+    codeIssueHistory.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  codeIssueHistory.set(ip, recent);
+  return true;
+}
+
+function generateCompanyCode(existingCodes: Set<string>): string {
+  const year = new Date().getFullYear();
+  for (let i = 0; i < 30; i++) {
+    const digits = crypto.randomInt(1000, 10000);
+    const candidate = `SCB-${year}-${digits}`;
+    if (!existingCodes.has(candidate)) return candidate;
+  }
+  return `SCB-${year}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+function generateApplicationRef(): string {
+  const year = new Date().getFullYear();
+  return `APP-${year}-${crypto.randomInt(1000, 10000)}`;
+}
+
+// Brute-force lockout limiter for Secret ID sign-in (5 failed attempts / 15 minutes)
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_FAILURES = 5;
+const authFailureMap = new Map<string, { count: number; firstAt: number }>();
+
+function getAuthFailureState(key: string): { locked: boolean; retryMinutes: number } {
+  const entry = authFailureMap.get(key);
+  if (!entry) return { locked: false, retryMinutes: 0 };
+  if (Date.now() - entry.firstAt > AUTH_WINDOW_MS) {
+    authFailureMap.delete(key);
+    return { locked: false, retryMinutes: 0 };
+  }
+  if (entry.count >= AUTH_MAX_FAILURES) {
+    const retryMs = AUTH_WINDOW_MS - (Date.now() - entry.firstAt);
+    return { locked: true, retryMinutes: Math.max(1, Math.ceil(retryMs / 60000)) };
+  }
+  return { locked: false, retryMinutes: 0 };
+}
+
+function recordAuthFailure(key: string): void {
+  const now = Date.now();
+  const entry = authFailureMap.get(key);
+  if (!entry || now - entry.firstAt > AUTH_WINDOW_MS) {
+    authFailureMap.set(key, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearAuthFailures(key: string): void {
+  authFailureMap.delete(key);
+}
+
+function sanitizeLogoDataUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return undefined;
+  if (trimmed.length > 480_000) return undefined; // ~350 KB decoded limit
+  return trimmed;
 }
 
 function normalizePhone(raw?: string): string {
@@ -288,23 +632,93 @@ interface AuthedRequest extends Request {
   auth?: SessionPayload;
 }
 
+function parseCookieHeader(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || xfProto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const attrs = isHttpsRequest(req)
+    ? `Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`);
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = isHttpsRequest(req)
+    ? `Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; ${attrs}`);
+}
+
+function hasValidCsrfProof(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
+    const host = String(req.headers.host || '').trim().toLowerCase();
+    return Boolean(originHost && (originHost === forwardedHost || originHost === host));
+  } catch {
+    return false;
+  }
+}
+
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization || '';
-  if (!header.startsWith('Bearer ')) {
+  if (header.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    const localPayload = verifyToken(token);
+    if (localPayload) {
+      req.auth = localPayload;
+      next();
+      return;
+    }
+    const fbPayload = await verifyFirebaseIdToken(token);
+    if (fbPayload) {
+      req.auth = fbPayload;
+      next();
+      return;
+    }
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const cookiePayload = verifyToken(cookieToken);
+    if (cookiePayload) {
+      if (!hasValidCsrfProof(req)) {
+        res.status(403).json({ error: 'Cross-site request blocked.' });
+        return;
+      }
+      req.auth = cookiePayload;
+      next();
+      return;
+    }
+  }
+  if (!header.startsWith('Bearer ') && !cookieToken) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
-  const token = header.slice(7).trim();
-  const localPayload = verifyToken(token);
-  if (localPayload) {
-    req.auth = localPayload;
-    next();
-    return;
-  }
-  const fbPayload = await verifyFirebaseIdToken(token);
-  if (fbPayload) {
-    req.auth = fbPayload;
-    next();
     return;
   }
   res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
@@ -327,6 +741,7 @@ function publicMember(m: StoredMember) {
     companyId: m.companyId,
     fullName: m.fullName,
     loginId: m.loginId,
+    username: m.username || '',
     phone: m.phone || '',
     bio: m.bio || '',
     role: m.role,
@@ -334,6 +749,52 @@ function publicMember(m: StoredMember) {
     initials,
     color: m.color,
     createdAt: m.createdAt,
+  };
+}
+
+function normalizeUsername(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+}
+
+function isValidUsernameFormat(clean: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{2,23}$/.test(clean);
+}
+
+function isUsernameTaken(db: DatabaseSchema, cleanUsername: string, excludeUserId?: string): boolean {
+  const key = normalizeUsername(cleanUsername);
+  if (!key) return false;
+  const globalEntry = db.globalUsernames?.[key];
+  if (globalEntry && globalEntry.userId !== excludeUserId) return true;
+  return db.members.some(
+    (m) => m.id !== excludeUserId && normalizeUsername(m.username || '') === key
+  );
+}
+
+function reserveGlobalUsername(
+  db: DatabaseSchema,
+  user: { id: string; username: string; displayName: string; initials: string; color: string }
+): void {
+  if (!db.globalUsernames || typeof db.globalUsernames !== 'object') {
+    db.globalUsernames = {};
+  }
+  const key = normalizeUsername(user.username);
+  // Release any previous username owned by this userId
+  for (const existingKey of Object.keys(db.globalUsernames)) {
+    if (db.globalUsernames[existingKey]?.userId === user.id && existingKey !== key) {
+      delete db.globalUsernames[existingKey];
+    }
+  }
+  db.globalUsernames[key] = {
+    userId: user.id,
+    username: key,
+    displayName: user.displayName,
+    initials: user.initials,
+    color: user.color,
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -497,7 +958,13 @@ function buildSageSystemPrompt(
 async function startServer() {
   const app = express();
   app.use((_req, res, next) => {
-    res.setHeader('Permissions-Policy', 'microphone=*, camera=*, geolocation=*');
+    res.setHeader(
+      'Permissions-Policy',
+      'microphone=*, camera=*, geolocation=*, autoplay=*, speaker-selection=*, display-capture=*'
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });
   app.use(express.json({ limit: '10mb' }));
@@ -506,208 +973,152 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Download full app source code as a clean .zip archive (excludes secrets, node_modules, dist, .git, runtime db)
-  app.get('/api/export/source', requireAuth, async (_req: AuthedRequest, res) => {
+  // ---------- SUPABASE POSTGRESQL BACKEND (OPTIONAL — STRICTLY COMPANY-ISOLATED) ----------
+  app.get('/api/supabase/health', (_req, res) => {
+    res.json({ configured: Boolean(getServerSupabase()), provider: 'supabase' });
+  });
+
+  const VALID_ORG_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
+
+  app.get('/api/supabase/orgs/:orgId/summary', requireAuth, async (req: AuthedRequest, res) => {
+    const supabase = getServerSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase is not configured on the server yet.' });
+      return;
+    }
+    const orgId = String(req.params.orgId || '').trim();
+    const uid = req.auth?.memberId || '';
+    if (!VALID_ORG_ID_RE.test(orgId) || !uid) {
+      res.status(400).json({ error: 'Invalid organization ID.' });
+      return;
+    }
     try {
-      const rootDir = process.cwd();
-      const zip = new JSZip();
+      // Strictly verify the caller belongs to this exact company before returning any data
+      const { data: membership, error: memErr } = await supabase
+        .from('org_members')
+        .select('role, position')
+        .eq('org_id', orgId)
+        .eq('user_uid', uid)
+        .maybeSingle();
 
-      const EXCLUDED_DIRS = new Set([
-        'node_modules',
-        'dist',
-        '.git',
-        '.data',
-        '.cache',
-        '.vite',
-        '.aistudio',
-        '.gmp_cache',
-        'coverage',
+      if (memErr || !membership) {
+        res.status(403).json({ error: 'Access denied: you are not a member of this company.' });
+        return;
+      }
+
+      const [membersRes, tasksRes, financeRes, callsRes] = await Promise.all([
+        supabase
+          .from('org_members')
+          .select('user_uid, role, position, department, profiles(full_name, initials, color, presence)')
+          .eq('org_id', orgId)
+          .limit(100),
+        supabase
+          .from('org_tasks')
+          .select('id, title, priority, done, due, assignee_name, assignee_uid')
+          .eq('org_id', orgId)
+          .order('updated_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('org_finance_entries')
+          .select('amount, kind, category, entry_date')
+          .eq('org_id', orgId)
+          .limit(500),
+        supabase
+          .from('call_sessions')
+          .select('id, mode, status, caller_name, callee_name, started_at, was_answered')
+          .eq('org_id', orgId)
+          .order('started_at', { ascending: false })
+          .limit(30),
       ]);
-      const EXCLUDED_FILE_PATTERNS = [
-        /^\.env($|\.)/i,
-        /\.pem$/i,
-        /\.key$/i,
-        /\.log$/i,
-        /firebase-admin.*\.json$/i,
-        /\.DS_Store$/,
-      ];
 
-      let fileCount = 0;
-      const MAX_FILES = 600;
-      const MAX_FILE_BYTES = 12 * 1024 * 1024; // 12 MB per file safety cap
+      let totalIncome = 0;
+      let totalExpense = 0;
+      for (const row of financeRes.data || []) {
+        const amt = Number(row.amount) || 0;
+        if (row.kind === 'income') totalIncome += amt;
+        else totalExpense += amt;
+      }
 
-      const walkDir = (dir: string, relBase: string) => {
-        if (fileCount >= MAX_FILES) return;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (fileCount >= MAX_FILES) break;
-          if (EXCLUDED_DIRS.has(entry.name)) continue;
-          const fullPath = path.join(dir, entry.name);
-          const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
-          if (entry.isDirectory()) {
-            walkDir(fullPath, relPath);
-          } else if (entry.isFile()) {
-            if (EXCLUDED_FILE_PATTERNS.some((re) => re.test(entry.name))) continue;
-            const stat = fs.statSync(fullPath);
-            if (stat.size > MAX_FILE_BYTES) continue;
-            zip.file(relPath, fs.readFileSync(fullPath));
-            fileCount += 1;
-          }
-        }
-      };
-
-      walkDir(rootDir, '');
-
-      zip.file(
-        'HOW_TO_RUN.md',
-        [
-          '# Sage Connect — Full Source Code Export',
-          '',
-          `Exported: ${new Date().toISOString()}`,
-          `Files included: ${fileCount}`,
-          '',
-          '## Setup Instructions',
-          '1. Extract this ZIP archive into a folder.',
-          '2. Run `npm install` to install all dependencies.',
-          '3. Copy `.env.example` to `.env` (if present) and fill in your `GEMINI_API_KEY`.',
-          '4. Start development server: `npm run dev`',
-          '5. Build for production: `npm run build`',
-          '',
-          'Note: Secret `.env` files, `node_modules`, `.git`, build outputs, and runtime database files are excluded for safety.',
-          '',
-        ].join('\n')
-      );
-
-      const zipBuffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 6 },
+      res.json({
+        orgId,
+        members: membersRes.data || [],
+        tasks: tasksRes.data || [],
+        financeSummary: {
+          totalIncome,
+          totalExpense,
+          netBalance: totalIncome - totalExpense,
+          entryCount: (financeRes.data || []).length,
+        },
+        recentCalls: callsRes.data || [],
       });
-
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="sage-connect-source-code.zip"'
-      );
-      res.setHeader('Content-Length', String(zipBuffer.length));
-      res.send(zipBuffer);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unable to package source code.';
-      res.status(500).json({ error: msg });
+    } catch {
+      res.status(500).json({ error: 'Could not load company summary from Supabase.' });
     }
   });
 
-  // One-tap browser download page for the clean source code ZIP archive
-  app.get('/download-code', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Download Sage Connect Source Code</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      background: #0f1621;
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  app.post('/api/supabase/orgs/:orgId/tasks', requireAuth, async (req: AuthedRequest, res) => {
+    const supabase = getServerSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase is not configured on the server yet.' });
+      return;
     }
-    .card {
-      width: 100%;
-      max-width: 420px;
-      background: #182230;
-      border: 1px solid #263448;
-      border-radius: 22px;
-      padding: 28px 24px;
-      text-align: center;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    const orgId = String(req.params.orgId || '').trim();
+    const uid = req.auth?.memberId || '';
+    const body = (req.body || {}) as {
+      id?: string;
+      title?: string;
+      description?: string;
+      priority?: string;
+      done?: boolean;
+      due?: string;
+      assigneeName?: string;
+    };
+    const title = String(body.title || '').trim().slice(0, 180);
+    if (!VALID_ORG_ID_RE.test(orgId) || !uid || !title) {
+      res.status(400).json({ error: 'Organization ID and task title are required.' });
+      return;
     }
-    h1 { font-size: 20px; margin: 0 0 8px; font-weight: 800; }
-    p { font-size: 13px; line-height: 1.5; color: #94a3b8; margin: 0 0 22px; }
-    button {
-      width: 100%;
-      border: 0;
-      border-radius: 14px;
-      padding: 14px 18px;
-      font-size: 15px;
-      font-weight: 800;
-      color: #fff;
-      background: linear-gradient(135deg, #10b981, #0ea5e9);
-      cursor: pointer;
-    }
-    button:disabled { opacity: 0.6; cursor: wait; }
-    .status { margin-top: 14px; font-size: 12px; color: #cbd5e1; min-height: 18px; }
-    .err { color: #fda4af; }
-    .ok { color: #6ee7b7; }
-    .back {
-      display: inline-block;
-      margin-top: 18px;
-      font-size: 12px;
-      color: #7dd3fc;
-      text-decoration: none;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Sage Connect Source Code</h1>
-    <p>Download all clean app files as a single ZIP archive (secret keys, build outputs, and runtime database files are excluded).</p>
-    <button id="dlBtn" type="button">Download All App Codes (.zip)</button>
-    <div id="status" class="status">Starting download...</div>
-    <a class="back" href="/">Back to Sage Connect</a>
-  </div>
-  <script>
-    const btn = document.getElementById('dlBtn');
-    const status = document.getElementById('status');
-    async function startDownload() {
-      btn.disabled = true;
-      status.className = 'status';
-      status.textContent = 'Preparing ZIP archive...';
-      try {
-        const authRes = await fetch('/api/auth/guest', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ guestName: 'Source Downloader' })
-        });
-        if (!authRes.ok) throw new Error('Could not authorize download.');
-        const authData = await authRes.json();
-        const zipRes = await fetch('/api/export/source', {
-          headers: { Authorization: 'Bearer ' + authData.token }
-        });
-        if (!zipRes.ok) throw new Error('Could not create ZIP archive.');
-        const blob = await zipRes.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'sage-connect-source-code.zip';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-        const mb = (blob.size / (1024 * 1024)).toFixed(2);
-        status.className = 'status ok';
-        status.textContent = 'Download ready (' + mb + ' MB). Check your Downloads folder.';
-      } catch (e) {
-        status.className = 'status err';
-        status.textContent = e && e.message ? e.message : 'Download failed. Please tap again.';
-      } finally {
-        btn.disabled = false;
+    try {
+      const { data: membership } = await supabase
+        .from('org_members')
+        .select('role')
+        .eq('org_id', orgId)
+        .eq('user_uid', uid)
+        .maybeSingle();
+      if (!membership) {
+        res.status(403).json({ error: 'Access denied: you are not a member of this company.' });
+        return;
       }
+
+      const priority =
+        body.priority === 'high' || body.priority === 'low' ? body.priority : 'medium';
+
+      const payload = {
+        ...(body.id ? { id: String(body.id).slice(0, 80) } : {}),
+        org_id: orgId,
+        title,
+        description: String(body.description || '').slice(0, 2000),
+        priority,
+        done: Boolean(body.done),
+        due: String(body.due || '').slice(0, 60),
+        assignee_name: String(body.assigneeName || 'Unassigned').slice(0, 120),
+        created_by: uid,
+      };
+
+      const { data, error } = await supabase
+        .from('org_tasks')
+        .upsert(payload)
+        .select('id, title, priority, done, due, assignee_name')
+        .single();
+
+      if (error) {
+        res.status(500).json({ error: 'Could not save task in Supabase.' });
+        return;
+      }
+      res.json({ task: data });
+    } catch {
+      res.status(500).json({ error: 'Could not save task in Supabase.' });
     }
-    btn.addEventListener('click', startDownload);
-    window.addEventListener('load', () => { setTimeout(startDownload, 250); });
-  </script>
-</body>
-</html>`);
   });
 
   // ---------- REAL-TIME HYBRID CALL RELAY (FALLBACK FOR SYMMETRIC 4G/CGNAT) ----------
@@ -1031,8 +1442,9 @@ async function startServer() {
     const token = signToken({
       memberId,
       companyId,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
 
     res.status(201).json({
       token,
@@ -1114,8 +1526,9 @@ async function startServer() {
     const token = signToken({
       memberId,
       companyId: company.id,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
 
     res.status(201).json({
       token,
@@ -1171,8 +1584,9 @@ async function startServer() {
     const token = signToken({
       memberId: member.id,
       companyId: company.id,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: Date.now() + SESSION_TTL_MS,
     });
+    setSessionCookie(req, res, token);
 
     res.json({
       token,
@@ -1181,21 +1595,415 @@ async function startServer() {
     });
   });
 
+  app.get('/api/auth/secret-companies', (_req, res) => {
+    const db = readDb();
+    const list = db.companies.map((c) => ({
+      id: c.id,
+      companyCode: c.companyCode || '',
+      name: c.name,
+      industry: c.industry,
+      location: c.location || '',
+      description: c.description || '',
+      logoDataUrl: c.logoDataUrl || undefined,
+      createdAt: c.createdAt,
+      memberCount: db.members.filter((m) => m.companyId === c.id).length,
+    }));
+    res.json({ companies: list });
+  });
+
+  // Issue a cryptographically random 15-digit secret code that expires in 3 minutes
+  app.post('/api/auth/issue-secret-code', (req, res) => {
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    if (!canIssueSecretCode(clientIp)) {
+      res.status(429).json({ error: 'Too many code requests. Please wait a moment and try again.' });
+      return;
+    }
+    const db = readDb();
+    const existingIds = new Set(db.members.map((m) => m.secretId || m.loginId));
+    const issued = issueNewSecretCode(clientIp, existingIds);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ticket: issued.ticket,
+      secretId: issued.secretId,
+      expiresInMs: SECRET_CODE_TTL_MS,
+      expiresAt: issued.expiresAt,
+      serverNow: issued.issuedAt,
+    });
+  });
+
+  app.post('/api/auth/secret-register-company', (req, res) => {
+    const body = (req.body || {}) as {
+      companyName?: string;
+      companyType?: string;
+      location?: string;
+      description?: string;
+      contactPhone?: string;
+      website?: string;
+      email?: string;
+      logoDataUrl?: string;
+      fullName?: string;
+      username?: string;
+      position?: string;
+      password?: string;
+      issuedTicket?: string;
+    };
+
+    const cleanCompany = String(body.companyName || '').trim().slice(0, 120);
+    const cleanType = String(body.companyType || '').trim().slice(0, 80) || 'General Business';
+    const cleanLocation = String(body.location || '').trim().slice(0, 120);
+    const cleanDescription = String(body.description || '').trim().slice(0, 500);
+    const cleanPhone = String(body.contactPhone || '').trim().slice(0, 40);
+    const cleanWebsite = String(body.website || '').trim().slice(0, 160);
+    const cleanEmail = String(body.email || '').trim().toLowerCase().slice(0, 140);
+    const cleanName = String(body.fullName || '').trim().slice(0, 100);
+    const cleanUsername = normalizeUsername(body.username);
+    const cleanPosition = String(body.position || '').trim().slice(0, 80) || 'Founder & CEO';
+    const cleanPassword = String(body.password || '');
+    const safeLogo = sanitizeLogoDataUrl(body.logoDataUrl);
+
+    if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite) && !/^[a-z0-9.-]+\.[a-z]{2,}/i.test(cleanWebsite)) {
+      res.status(400).json({ error: 'Please enter a valid website URL or leave it blank.' });
+      return;
+    }
+    if (cleanCompany.length < 2) {
+      res.status(400).json({ error: 'Please enter a valid company name (at least 2 characters).' });
+      return;
+    }
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (body.username !== undefined && body.username.trim() !== '' && !isValidUsernameFormat(cleanUsername)) {
+      res.status(400).json({ error: 'Username must be 3–24 characters using letters, numbers, dot, dash, or underscore.' });
+      return;
+    }
+    if (cleanPassword.length < 6) {
+      res.status(400).json({ error: 'Secret password must be at least 6 characters.' });
+      return;
+    }
+
+    const db = readDb();
+    if (cleanUsername && isUsernameTaken(db, cleanUsername)) {
+      res.status(409).json({ error: 'Username already used. Please choose another unique username.' });
+      return;
+    }
+    if (db.companies.some((c) => c.name.toLowerCase() === cleanCompany.toLowerCase())) {
+      res.status(409).json({
+        error: 'A company with that name already exists. Use Apply / Join to request access.',
+      });
+      return;
+    }
+
+    const consumed = consumeIssuedCodeTicket(body.issuedTicket || '');
+    if (!consumed.ok) {
+      res.status(410).json({ error: consumed.error, codeExpired: true });
+      return;
+    }
+
+    const existingCodes = new Set(db.companies.map((c) => (c.companyCode || '').toUpperCase()));
+    const secretId = consumed.secretId;
+    const companyCode = generateCompanyCode(existingCodes);
+    const companyId = `comp-${crypto.randomUUID().slice(0, 8)}`;
+    const memberId = `mem-${crypto.randomUUID().slice(0, 8)}`;
+
+    const company: StoredCompany = {
+      id: companyId,
+      companyCode,
+      name: cleanCompany,
+      industry: cleanType,
+      location: cleanLocation,
+      description: cleanDescription,
+      website: cleanWebsite || undefined,
+      contactPhone: cleanPhone || undefined,
+      email: cleanEmail || undefined,
+      logoDataUrl: safeLogo,
+      createdAt: new Date().toISOString(),
+      createdByMemberId: memberId,
+    };
+
+    const member: StoredMember = {
+      id: memberId,
+      companyId,
+      fullName: cleanName,
+      loginId: secretId,
+      username: cleanUsername || undefined,
+      secretId,
+      email: cleanEmail || undefined,
+      phone: cleanPhone || undefined,
+      bio: '',
+      role: 'Founder',
+      position: cleanPosition,
+      passwordHash: hashPassword(cleanPassword),
+      color: MEMBER_COLORS[0],
+      createdAt: new Date().toISOString(),
+    };
+
+    if (cleanUsername) {
+      reserveGlobalUsername(db, {
+        id: memberId,
+        username: cleanUsername,
+        displayName: cleanName,
+        initials: cleanName.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').toUpperCase().slice(0, 2) || 'MB',
+        color: MEMBER_COLORS[0],
+      });
+    }
+    db.companies.push(company);
+    db.members.push(member);
+    db.workspaces[companyId] = emptyWorkspace();
+    writeDb(db);
+
+    const token = signToken({
+      memberId,
+      companyId,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    setSessionCookie(req, res, token);
+
+    res.status(201).json({
+      token,
+      secretId,
+      companyCode,
+      company,
+      member: publicMember(member),
+    });
+  });
+
+  app.post('/api/auth/secret-login', (req, res) => {
+    const body = (req.body || {}) as {
+      fullName?: string;
+      secretId?: string;
+      password?: string;
+    };
+    const cleanName = normalizeFullName(body.fullName);
+    const cleanId = normalizeSecretId(body.secretId);
+    const cleanPassword = String(body.password || '');
+
+    if (!cleanName || !cleanId || !cleanPassword) {
+      res.status(400).json({ error: 'Enter your full name, 15-digit secret number, and password.' });
+      return;
+    }
+
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    const idKey = `id:${cleanId}`;
+    const ipKey = `ip:${clientIp}`;
+
+    const idLimit = getAuthFailureState(idKey);
+    const ipLimit = getAuthFailureState(ipKey);
+    if (idLimit.locked || ipLimit.locked) {
+      const wait = Math.max(idLimit.retryMinutes, ipLimit.retryMinutes);
+      res.status(429).json({
+        error: `Too many failed attempts. Please wait ${wait} minute${wait === 1 ? '' : 's'} and try again.`,
+      });
+      return;
+    }
+
+    const db = readDb();
+    const member = db.members.find((m) => {
+      const storedSecret = normalizeSecretId(m.secretId || '');
+      const storedLogin = normalizeSecretId(m.loginId || '');
+      return storedSecret === cleanId || storedLogin === cleanId;
+    });
+
+    const nameMatches = member ? normalizeFullName(member.fullName) === cleanName : false;
+    const passwordMatches = member ? verifyPassword(cleanPassword, member.passwordHash) : false;
+
+    if (!member || !nameMatches || !passwordMatches) {
+      recordAuthFailure(idKey);
+      recordAuthFailure(ipKey);
+      res.status(401).json({
+        error: 'Name, secret number, or password did not match. Check all three and try again.',
+      });
+      return;
+    }
+
+    clearAuthFailures(idKey);
+    clearAuthFailures(ipKey);
+
+    const company = db.companies.find((c) => c.id === member.companyId);
+    if (!company) {
+      res.status(404).json({ error: 'Account organization could not be loaded.' });
+      return;
+    }
+
+    const token = signToken({
+      memberId: member.id,
+      companyId: company.id,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    setSessionCookie(req, res, token);
+
+    res.json({
+      token,
+      secretId: member.secretId || member.loginId,
+      companyCode: company.companyCode || '',
+      company,
+      member: publicMember(member),
+    });
+  });
+
+  app.post('/api/auth/secret-apply', (req, res) => {
+    const body = (req.body || {}) as {
+      companyId?: string;
+      positionApplied?: string;
+      fullName?: string;
+      phone?: string;
+      email?: string;
+      coverLetter?: string;
+      password?: string;
+      issuedTicket?: string;
+    };
+
+    const companyId = String(body.companyId || '').trim();
+    const positionApplied = String(body.positionApplied || '').trim().slice(0, 100);
+    const fullName = String(body.fullName || '').trim().slice(0, 100);
+    const phone = String(body.phone || '').trim().slice(0, 40);
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 140);
+    const coverLetter = String(body.coverLetter || '').trim().slice(0, 1200);
+    const password = String(body.password || '');
+
+    if (!companyId) {
+      res.status(400).json({ error: 'Please select a company to apply to.' });
+      return;
+    }
+    if (!positionApplied) {
+      res.status(400).json({ error: 'Please enter or select the position you are applying for.' });
+      return;
+    }
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Create a secret password (at least 6 characters).' });
+      return;
+    }
+
+    const db = readDb();
+    const company = db.companies.find(
+      (c) => c.id === companyId || (c.companyCode || '').toUpperCase() === companyId.toUpperCase()
+    );
+    if (!company) {
+      res.status(404).json({ error: 'Selected company was not found.' });
+      return;
+    }
+
+    const consumed = consumeIssuedCodeTicket(body.issuedTicket || '');
+    if (!consumed.ok) {
+      res.status(410).json({ error: consumed.error, codeExpired: true });
+      return;
+    }
+
+    const secretId = consumed.secretId;
+    const memberId = `mem-${crypto.randomUUID().slice(0, 8)}`;
+    const memberCount = db.members.filter((m) => m.companyId === company.id).length;
+
+    const member: StoredMember = {
+      id: memberId,
+      companyId: company.id,
+      fullName,
+      loginId: secretId,
+      secretId,
+      email: email || undefined,
+      phone: phone || undefined,
+      bio: coverLetter,
+      role: 'Member',
+      position: positionApplied,
+      passwordHash: hashPassword(password),
+      color: MEMBER_COLORS[memberCount % MEMBER_COLORS.length],
+      createdAt: new Date().toISOString(),
+    };
+
+    const applicationRef = generateApplicationRef();
+    const application: StoredApplication = {
+      id: applicationRef,
+      companyId: company.id,
+      companyName: company.name,
+      applicantMemberId: memberId,
+      applicantSecretId: secretId,
+      fullName,
+      positionApplied,
+      phone: phone || undefined,
+      email: email || undefined,
+      coverLetter: coverLetter || undefined,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+
+    const cleanApplyUsername = normalizeUsername((body as { username?: string }).username);
+    if (cleanApplyUsername && !isValidUsernameFormat(cleanApplyUsername)) {
+      res.status(400).json({ error: 'Username must be 3–24 characters (letters, numbers, dot, dash, underscore).' });
+      return;
+    }
+    if (cleanApplyUsername && isUsernameTaken(db, cleanApplyUsername)) {
+      res.status(409).json({ error: 'Username already used. Please choose another unique username.' });
+      return;
+    }
+    member.username = cleanApplyUsername || undefined;
+    if (cleanApplyUsername) {
+      reserveGlobalUsername(db, {
+        id: memberId,
+        username: cleanApplyUsername,
+        displayName: fullName,
+        initials: fullName.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').toUpperCase().slice(0, 2) || 'MB',
+        color: member.color,
+      });
+    }
+    db.members.push(member);
+    if (!Array.isArray(db.applications)) db.applications = [];
+    db.applications.push(application);
+    writeDb(db);
+
+    const token = signToken({
+      memberId,
+      companyId: company.id,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    setSessionCookie(req, res, token);
+
+    res.status(201).json({
+      token,
+      applicationRef,
+      secretId,
+      companyCode: company.companyCode || '',
+      company,
+      member: publicMember(member),
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
     const db = readDb();
     const member = db.members.find((m) => m.id === req.auth!.memberId);
     const company = db.companies.find((c) => c.id === req.auth!.companyId);
     if (!member || !company) {
+      clearSessionCookie(req, res);
       res.status(401).json({ error: 'Account not found.' });
       return;
     }
-    res.json({ company, member: publicMember(member) });
+    const freshToken = signToken({
+      memberId: member.id,
+      companyId: company.id,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    const companyMembers = db.members
+      .filter((m) => m.companyId === company.id)
+      .map(publicMember);
+    res.json({ token: freshToken, company, member: publicMember(member), members: companyMembers });
   });
 
-  // Update logged-in member's profile
+  // Update logged-in member's profile (enforcing globally unique username)
   app.put('/api/profile', requireAuth, (req: AuthedRequest, res) => {
-    const { fullName, phone, bio, color } = req.body as {
+    const { fullName, username, phone, bio, color } = req.body as {
       fullName?: string;
+      username?: string;
       phone?: string;
       bio?: string;
       color?: string;
@@ -1214,9 +2022,31 @@ async function startServer() {
       return;
     }
 
+    let nextUsername = existing.username;
+    if (username !== undefined && username.trim() !== '') {
+      const cleanUser = normalizeUsername(username);
+      if (!isValidUsernameFormat(cleanUser)) {
+        res.status(400).json({ error: 'Username must be 3–24 characters using letters, numbers, dot, dash, or underscore.' });
+        return;
+      }
+      if (isUsernameTaken(db, cleanUser, existing.id)) {
+        res.status(409).json({ error: 'Username already used. Please choose another unique username.' });
+        return;
+      }
+      nextUsername = cleanUser;
+      reserveGlobalUsername(db, {
+        id: existing.id,
+        username: cleanUser,
+        displayName: cleanName || existing.fullName,
+        initials: (cleanName || existing.fullName).split(/\s+/).filter(Boolean).map((w) => w[0]).join('').toUpperCase().slice(0, 2) || 'MB',
+        color: color || existing.color,
+      });
+    }
+
     db.members[idx] = {
       ...existing,
       fullName: cleanName || existing.fullName,
+      username: nextUsername,
       phone: phone !== undefined ? phone.trim() : existing.phone,
       bio: bio !== undefined ? bio.trim() : existing.bio,
       color: color && /^#[0-9a-fA-F]{6}$/.test(color) ? color : existing.color,
@@ -2298,6 +3128,756 @@ LIVE VOICE CALL RULES:
       const msg = err instanceof Error ? err.message : 'Voice turn failed.';
       res.status(502).json({ error: msg });
     }
+  });
+
+  // ---------- COLLABORATIVE WORKSPACE ROOMS (INVITES, LIVE MIC, VERSUS, ACCEPT/REJECT PROPOSALS) ----------
+  function makeRoomInviteCode(existing: Set<string>): string {
+    for (let i = 0; i < 40; i++) {
+      const code = `WS-${crypto.randomInt(100000, 1000000)}`;
+      if (!existing.has(code)) return code;
+    }
+    return `WS-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  }
+
+  function resolveCallerInfo(db: DatabaseSchema, auth: SessionPayload) {
+    const member = db.members.find((m) => m.id === auth.memberId);
+    const name = (member?.fullName || auth.firebaseName || 'Participant').slice(0, 60);
+    const initials = name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase() || '')
+      .join('') || 'U';
+    const color = member?.color || MEMBER_COLORS[Math.abs(auth.memberId.charCodeAt(0) || 0) % MEMBER_COLORS.length];
+    return { id: auth.memberId, name, initials, color, companyId: auth.companyId };
+  }
+
+  function canAccessRoom(room: StoredCollabRoom, callerId: string, callerCompanyId: string): boolean {
+    if (room.hostId === callerId) return true;
+    if (room.participants.some((p) => p.id === callerId)) return true;
+    if (room.mode === 'public' && (room.companyId === callerCompanyId || callerCompanyId === 'firebase')) {
+      return true;
+    }
+    return false;
+  }
+
+  app.get('/api/collab-rooms', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const rooms = (db.collabRooms || [])
+      .filter((r) => canAccessRoom(r, caller.id, caller.companyId))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((r) => ({
+        id: r.id,
+        inviteCode: r.inviteCode,
+        title: r.title,
+        mode: r.mode,
+        maxParticipants: r.maxParticipants,
+        canvasType: r.canvasType,
+        hostId: r.hostId,
+        hostName: r.hostName,
+        participantCount: r.participants.length,
+        pendingProposals: r.proposals.filter((p) => p.status === 'pending').length,
+        updatedAt: r.updatedAt,
+      }));
+    res.json({ rooms });
+  });
+
+  app.post('/api/collab-rooms', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      title?: string;
+      mode?: string;
+      maxParticipants?: number;
+      canvasType?: string;
+      slides?: Record<string, unknown>[];
+      displayName?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const safeName = String(body.displayName || caller.name).trim().slice(0, 60) || caller.name;
+    const safeInitials = safeName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase() || '')
+      .join('') || 'H';
+
+    const mode =
+      body.mode === 'versus' || body.mode === 'solo' || body.mode === 'private' || body.mode === 'public'
+        ? body.mode
+        : 'versus';
+    const canvasType =
+      body.canvasType === 'blank' || body.canvasType === 'grid' || body.canvasType === 'template'
+        ? body.canvasType
+        : 'blank';
+    const maxParticipants = Math.min(20, Math.max(1, Number(body.maxParticipants) || 2));
+    const title = String(body.title || 'New Presentation v1').trim().slice(0, 90) || 'New Presentation v1';
+
+    if (!Array.isArray(db.collabRooms)) db.collabRooms = [];
+    const existingCodes = new Set(db.collabRooms.map((r) => r.inviteCode.toUpperCase()));
+    const now = new Date().toISOString();
+    const initialSlides =
+      Array.isArray(body.slides) && body.slides.length > 0 ? body.slides.slice(0, 30) : [];
+
+    const room: StoredCollabRoom = {
+      id: `room_${crypto.randomUUID().slice(0, 8)}`,
+      inviteCode: makeRoomInviteCode(existingCodes),
+      companyId: caller.companyId,
+      title,
+      mode,
+      maxParticipants,
+      canvasType,
+      hostId: caller.id,
+      hostName: safeName,
+      participants: [
+        {
+          id: caller.id,
+          name: safeName,
+          initials: safeInitials,
+          color: caller.color,
+          role: 'host',
+          micOn: false,
+          isSpeaking: false,
+          lastSeenAt: Date.now(),
+        },
+      ],
+      slides: initialSlides,
+      partnerCanvases: {},
+      proposals: [],
+      chat: [
+        {
+          id: `c_${crypto.randomUUID().slice(0, 6)}`,
+          authorId: caller.id,
+          authorName: safeName,
+          authorColor: caller.color,
+          text: `Created ${mode === 'versus' ? 'Versus Split-Screen' : mode} workspace "${title}". Share code to invite others!`,
+          kind: 'system',
+          createdAt: now,
+        },
+      ],
+      versions: [
+        {
+          id: `v_${crypto.randomUUID().slice(0, 6)}`,
+          label: 'Initial Version',
+          authorName: safeName,
+          createdAt: now,
+          slides: initialSlides,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.collabRooms.push(room);
+    writeDb(db);
+    res.status(201).json({ room });
+  });
+
+  app.post('/api/collab-rooms/join', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { inviteCode?: string; displayName?: string };
+    const code = String(body.inviteCode || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!code) {
+      res.status(400).json({ error: 'Enter a room invite code (e.g. WS-123456).' });
+      return;
+    }
+    const db = readDb();
+    const room = (db.collabRooms || []).find(
+      (r) => r.inviteCode.toUpperCase() === code || r.id === code
+    );
+    if (!room) {
+      res.status(404).json({ error: 'Workspace room not found. Check the invite code and try again.' });
+      return;
+    }
+    const caller = resolveCallerInfo(db, req.auth!);
+    const safeName = String(body.displayName || caller.name).trim().slice(0, 60) || caller.name;
+    const safeInitials = safeName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase() || '')
+      .join('') || 'U';
+    const existingP = room.participants.find((p) => p.id === caller.id);
+    if (!existingP) {
+      if (room.participants.length >= room.maxParticipants && room.mode !== 'public') {
+        res.status(403).json({ error: `This room is full (${room.maxParticipants} participants max).` });
+        return;
+      }
+      room.participants.push({
+        id: caller.id,
+        name: safeName,
+        initials: safeInitials,
+        color: MEMBER_COLORS[room.participants.length % MEMBER_COLORS.length],
+        role: room.hostId === caller.id ? 'host' : 'participant',
+        micOn: false,
+        isSpeaking: false,
+        lastSeenAt: Date.now(),
+      });
+      room.chat.push({
+        id: `c_${crypto.randomUUID().slice(0, 6)}`,
+        authorId: caller.id,
+        authorName: safeName,
+        authorColor: caller.color,
+        text: `${safeName} joined the workspace.`,
+        kind: 'system',
+        createdAt: new Date().toISOString(),
+      });
+    } else {
+      existingP.lastSeenAt = Date.now();
+      existingP.name = safeName;
+    }
+    room.updatedAt = new Date().toISOString();
+    writeDb(db);
+    res.json({ room });
+  });
+
+  app.get('/api/collab-rooms/:roomId', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    res.json({ room });
+  });
+
+  app.post('/api/collab-rooms/:roomId/mic', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { micOn?: boolean; isSpeaking?: boolean };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    const p = room.participants.find((m) => m.id === caller.id);
+    if (p) {
+      p.micOn = Boolean(body.micOn);
+      p.isSpeaking = Boolean(body.micOn && body.isSpeaking);
+      p.lastSeenAt = Date.now();
+      room.updatedAt = new Date().toISOString();
+      writeDb(db);
+    }
+    res.json({ room });
+  });
+
+  app.post('/api/collab-rooms/:roomId/sync-canvas', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      title?: string;
+      slides?: Record<string, unknown>[];
+      myPartnerElements?: Record<string, unknown>[];
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    if (Array.isArray(body.myPartnerElements)) {
+      room.partnerCanvases[caller.id] = body.myPartnerElements.slice(0, 80);
+    }
+    if (room.hostId === caller.id) {
+      if (typeof body.title === 'string' && body.title.trim()) {
+        room.title = body.title.trim().slice(0, 90);
+      }
+      if (Array.isArray(body.slides)) {
+        room.slides = body.slides.slice(0, 30);
+      }
+    }
+    room.updatedAt = new Date().toISOString();
+    writeDb(db);
+    res.json({ room });
+  });
+
+  app.post('/api/collab-rooms/:roomId/propose', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      slideIdx?: number;
+      field?: StoredCollabRoom['proposals'][number]['field'];
+      summary?: string;
+      newValue?: unknown;
+      previousValue?: unknown;
+      authorLabel?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    const allowedFields = new Set([
+      'title',
+      'subtitle',
+      'body',
+      'theme',
+      'add_note',
+      'add_element',
+      'slide_add',
+    ]);
+    if (!body.field || !allowedFields.has(body.field)) {
+      res.status(400).json({ error: 'Invalid proposal type.' });
+      return;
+    }
+    const displayAuthor =
+      room.hostId === caller.id && body.authorLabel
+        ? String(body.authorLabel).trim().slice(0, 50)
+        : caller.name;
+
+    const proposal = {
+      id: `prop_${crypto.randomUUID().slice(0, 8)}`,
+      slideIdx: Math.max(0, Math.min(29, Number(body.slideIdx) || 0)),
+      authorId: caller.id,
+      authorName: displayAuthor,
+      field: body.field,
+      summary: String(body.summary || `Change ${body.field}`).trim().slice(0, 180),
+      newValue: body.newValue,
+      previousValue: body.previousValue,
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+    room.proposals.unshift(proposal);
+    room.proposals = room.proposals.slice(0, 60);
+    room.chat.push({
+      id: `c_${crypto.randomUUID().slice(0, 6)}`,
+      authorId: caller.id,
+      authorName: displayAuthor,
+      authorColor: caller.color,
+      text: `Requested change: ${proposal.summary}`,
+      kind: 'system',
+      createdAt: proposal.createdAt,
+    });
+    room.updatedAt = proposal.createdAt;
+    writeDb(db);
+    res.status(201).json({ room, proposal });
+  });
+
+  app.post('/api/collab-rooms/:roomId/proposals/:proposalId/decide', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { decision?: 'accept' | 'reject' };
+    const decision = body.decision;
+    if (decision !== 'accept' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be accept or reject.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    if (room.hostId !== caller.id) {
+      res.status(403).json({ error: 'Only the workspace host can accept or reject proposed changes.' });
+      return;
+    }
+    const prop = room.proposals.find((p) => p.id === req.params.proposalId);
+    if (!prop || prop.status !== 'pending') {
+      res.status(404).json({ error: 'Pending proposal not found.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    prop.status = decision === 'accept' ? 'accepted' : 'rejected';
+    prop.decidedAt = now;
+    prop.decidedBy = caller.name;
+
+    if (decision === 'accept') {
+      const idx = Math.min(Math.max(0, prop.slideIdx), Math.max(0, room.slides.length - 1));
+      const slide = room.slides[idx] ? { ...room.slides[idx] } : null;
+      if (slide) {
+        if (prop.field === 'title' && typeof prop.newValue === 'string') {
+          slide.title = prop.newValue.slice(0, 140);
+          room.slides[idx] = slide;
+        } else if (prop.field === 'subtitle' && typeof prop.newValue === 'string') {
+          slide.subtitle = prop.newValue.slice(0, 200);
+          room.slides[idx] = slide;
+        } else if (prop.field === 'body' && typeof prop.newValue === 'string') {
+          slide.body = prop.newValue.slice(0, 1200);
+          room.slides[idx] = slide;
+        } else if (prop.field === 'theme' && typeof prop.newValue === 'string') {
+          slide.theme = prop.newValue;
+          room.slides[idx] = slide;
+        } else if ((prop.field === 'add_note' || prop.field === 'add_element') && prop.newValue && typeof prop.newValue === 'object') {
+          const prevEls = Array.isArray(slide.elements) ? slide.elements : [];
+          slide.elements = [...prevEls, prop.newValue].slice(0, 80);
+          room.slides[idx] = slide;
+        }
+      }
+      if (prop.field === 'slide_add' && prop.newValue && typeof prop.newValue === 'object') {
+        room.slides = [...room.slides, prop.newValue as Record<string, unknown>].slice(0, 30);
+      }
+      room.versions.unshift({
+        id: `v_${crypto.randomUUID().slice(0, 6)}`,
+        label: `Accepted: ${prop.summary.slice(0, 48)}`,
+        authorName: prop.authorName,
+        createdAt: now,
+        slides: JSON.parse(JSON.stringify(room.slides)) as Record<string, unknown>[],
+      });
+      room.versions = room.versions.slice(0, 25);
+    }
+
+    room.chat.push({
+      id: `c_${crypto.randomUUID().slice(0, 6)}`,
+      authorId: caller.id,
+      authorName: caller.name,
+      authorColor: caller.color,
+      text: `${decision === 'accept' ? 'Accepted' : 'Rejected'} ${prop.authorName}'s edit: ${prop.summary}`,
+      kind: 'system',
+      createdAt: now,
+    });
+    room.updatedAt = now;
+    writeDb(db);
+    res.json({ room, proposal: prop });
+  });
+
+  app.post('/api/collab-rooms/:roomId/chat', requireAuth, (req: AuthedRequest, res) => {
+    const text = String((req.body || {}).text || '').trim().slice(0, 600);
+    if (!text) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    room.chat.push({
+      id: `c_${crypto.randomUUID().slice(0, 6)}`,
+      authorId: caller.id,
+      authorName: caller.name,
+      authorColor: caller.color,
+      text,
+      kind: 'message',
+      createdAt: new Date().toISOString(),
+    });
+    room.chat = room.chat.slice(-120);
+    room.updatedAt = new Date().toISOString();
+    writeDb(db);
+    res.json({ room });
+  });
+
+  app.post('/api/collab-rooms/:roomId/snapshot', requireAuth, (req: AuthedRequest, res) => {
+    const label = String((req.body || {}).label || 'Manual Snapshot').trim().slice(0, 80);
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === req.params.roomId);
+    if (!room || !canAccessRoom(room, caller.id, caller.companyId)) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    room.versions.unshift({
+      id: `v_${crypto.randomUUID().slice(0, 6)}`,
+      label,
+      authorName: caller.name,
+      createdAt: new Date().toISOString(),
+      slides: JSON.parse(JSON.stringify(room.slides)) as Record<string, unknown>[],
+    });
+    room.versions = room.versions.slice(0, 25);
+    room.updatedAt = new Date().toISOString();
+    writeDb(db);
+    res.json({ room });
+  });
+
+  app.delete('/api/collab-rooms/:roomId', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const idx = (db.collabRooms || []).findIndex((r) => r.id === req.params.roomId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    if (db.collabRooms![idx].hostId !== caller.id) {
+      res.status(403).json({ error: 'Only the host can close or delete this workspace room.' });
+      return;
+    }
+    db.collabRooms!.splice(idx, 1);
+    writeDb(db);
+    res.json({ ok: true });
+  });
+
+  // ── GLOBALLY UNIQUE USERNAME ENDPOINTS ────────────────────────────────────
+  app.get('/api/usernames/check', (req, res) => {
+    const clean = normalizeUsername(String(req.query.username || ''));
+    const excludeId = String(req.query.excludeUserId || '').trim() || undefined;
+    if (!clean) {
+      res.json({ valid: false, available: false, normalized: '', message: 'Enter a username (3–24 chars).' });
+      return;
+    }
+    if (!isValidUsernameFormat(clean)) {
+      res.json({
+        valid: false,
+        available: false,
+        normalized: clean,
+        message: 'Use 3–24 letters, numbers, dot, dash, or underscore.',
+      });
+      return;
+    }
+    const db = readDb();
+    const taken = isUsernameTaken(db, clean, excludeId);
+    res.json({
+      valid: true,
+      available: !taken,
+      normalized: clean,
+      message: taken ? 'Username already used. Please choose another.' : `@${clean} is available!`,
+    });
+  });
+
+  app.get('/api/usernames/me', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const entry = Object.values(db.globalUsernames || {}).find((u) => u.userId === caller.id);
+    const member = db.members.find((m) => m.id === caller.id);
+    res.json({ username: entry?.username || member?.username || null });
+  });
+
+  app.post('/api/usernames/claim', requireAuth, (req: AuthedRequest, res) => {
+    const raw = String((req.body as { username?: string })?.username || '');
+    const clean = normalizeUsername(raw);
+    if (!isValidUsernameFormat(clean)) {
+      res.status(400).json({ error: 'Username must be 3–24 characters using letters, numbers, dot, dash, or underscore.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    if (isUsernameTaken(db, clean, caller.id)) {
+      res.status(409).json({ error: 'Username already used. Please choose a different username.' });
+      return;
+    }
+    reserveGlobalUsername(db, {
+      id: caller.id,
+      username: clean,
+      displayName: caller.name,
+      initials: caller.initials,
+      color: caller.color,
+    });
+    const mIdx = db.members.findIndex((m) => m.id === caller.id);
+    if (mIdx !== -1) db.members[mIdx].username = clean;
+    writeDb(db);
+    res.json({ ok: true, username: clean });
+  });
+
+  app.get('/api/usernames/search', requireAuth, (req: AuthedRequest, res) => {
+    const q = normalizeUsername(String(req.query.q || ''));
+    const rawQ = String(req.query.q || '').trim().toLowerCase();
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const byId = new Map<string, { userId: string; username: string; displayName: string; initials: string; color: string }>();
+
+    for (const u of Object.values(db.globalUsernames || {})) {
+      if (u.userId === caller.id) continue;
+      if (
+        !rawQ ||
+        u.username.includes(q) ||
+        u.displayName.toLowerCase().includes(rawQ)
+      ) {
+        byId.set(u.userId, {
+          userId: u.userId,
+          username: u.username,
+          displayName: u.displayName,
+          initials: u.initials,
+          color: u.color,
+        });
+      }
+    }
+
+    for (const m of db.members) {
+      if (m.id === caller.id || !m.username) continue;
+      if (byId.has(m.id)) continue;
+      const u = normalizeUsername(m.username);
+      if (!rawQ || u.includes(q) || m.fullName.toLowerCase().includes(rawQ)) {
+        const initials = m.fullName.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').toUpperCase().slice(0, 2) || 'MB';
+        byId.set(m.id, { userId: m.id, username: u, displayName: m.fullName, initials, color: m.color });
+      }
+    }
+
+    res.json({ users: Array.from(byId.values()).slice(0, 12) });
+  });
+
+  // ── VERSUS MODE INVITES (NOTIFY OPPONENT → ACCEPT TO ENTER ROOM) ──────────
+  app.post('/api/versus-invites', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { roomId?: string; targetUsername?: string };
+    const roomId = String(body.roomId || '').trim();
+    const targetUsername = normalizeUsername(body.targetUsername);
+    if (!roomId || !targetUsername) {
+      res.status(400).json({ error: 'Room and opponent @username are required.' });
+      return;
+    }
+
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const room = (db.collabRooms || []).find((r) => r.id === roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Workspace room not found.' });
+      return;
+    }
+    if (room.hostId !== caller.id) {
+      res.status(403).json({ error: 'Only the room host can send Versus invites.' });
+      return;
+    }
+
+    const targetGlobal = db.globalUsernames?.[targetUsername];
+    const targetMember = db.members.find((m) => normalizeUsername(m.username || '') === targetUsername);
+    const targetUserId = targetGlobal?.userId || targetMember?.id || '';
+
+    if (!targetUserId) {
+      res.status(404).json({ error: `No user found with username @${targetUsername}. Ask them to claim it in Settings first.` });
+      return;
+    }
+    if (targetUserId === caller.id) {
+      res.status(400).json({ error: 'You cannot invite yourself to Versus Mode. Enter your opponent’s @username.' });
+      return;
+    }
+
+    const callerGlobal = Object.values(db.globalUsernames || {}).find((u) => u.userId === caller.id);
+    const callerMember = db.members.find((m) => m.id === caller.id);
+    const fromUsername = callerGlobal?.username || callerMember?.username || normalizeUsername(caller.name);
+
+    if (!Array.isArray(db.versusInvites)) db.versusInvites = [];
+    // Cancel any old pending invite for this same room
+    for (const old of db.versusInvites) {
+      if (old.roomId === room.id && old.status === 'pending') {
+        old.status = 'cancelled';
+        old.respondedAt = new Date().toISOString();
+      }
+    }
+
+    const invite: StoredVersusInvite = {
+      id: `vi_${crypto.randomUUID().slice(0, 10)}`,
+      roomId: room.id,
+      roomTitle: room.title,
+      inviteCode: room.inviteCode,
+      fromUserId: caller.id,
+      fromName: caller.name,
+      fromUsername: fromUsername || 'host',
+      fromColor: caller.color,
+      toUserId: targetUserId,
+      toUsername: targetUsername,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    db.versusInvites.unshift(invite);
+    db.versusInvites = db.versusInvites.slice(0, 200);
+
+    room.chat.push({
+      id: `cm_${crypto.randomUUID().slice(0, 6)}`,
+      authorId: 'system',
+      authorName: 'System',
+      authorColor: '#38bdf8',
+      text: `Sent Versus invite to @${targetUsername}. Waiting for opponent to accept…`,
+      kind: 'system',
+      createdAt: new Date().toISOString(),
+    });
+    room.updatedAt = new Date().toISOString();
+    writeDb(db);
+    res.status(201).json({ invite });
+  });
+
+  app.get('/api/versus-invites/inbox', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const callerGlobal = Object.values(db.globalUsernames || {}).find((u) => u.userId === caller.id);
+    const callerMember = db.members.find((m) => m.id === caller.id);
+    const myUsername = normalizeUsername(callerGlobal?.username || callerMember?.username || '');
+
+    const invites = (db.versusInvites || []).filter((inv) => {
+      if (inv.status !== 'pending') return false;
+      const roomExists = (db.collabRooms || []).some((r) => r.id === inv.roomId);
+      if (!roomExists) return false;
+      return inv.toUserId === caller.id || (Boolean(myUsername) && inv.toUsername === myUsername);
+    });
+    res.json({ invites });
+  });
+
+  app.get('/api/versus-invites/room/:roomId', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const invite = (db.versusInvites || []).find((inv) => inv.roomId === req.params.roomId) || null;
+    res.json({ invite });
+  });
+
+  app.post('/api/versus-invites/:inviteId/respond', requireAuth, (req: AuthedRequest, res) => {
+    const decision = (req.body as { decision?: string })?.decision === 'accept' ? 'accepted' : 'declined';
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const invite = (db.versusInvites || []).find((inv) => inv.id === req.params.inviteId);
+    if (!invite) {
+      res.status(404).json({ error: 'Invite not found.' });
+      return;
+    }
+    const callerGlobal = Object.values(db.globalUsernames || {}).find((u) => u.userId === caller.id);
+    const callerMember = db.members.find((m) => m.id === caller.id);
+    const myUsername = normalizeUsername(callerGlobal?.username || callerMember?.username || '');
+    if (invite.toUserId !== caller.id && (!myUsername || invite.toUsername !== myUsername)) {
+      res.status(403).json({ error: 'This invite is addressed to another user.' });
+      return;
+    }
+    if (invite.status !== 'pending') {
+      res.status(409).json({ error: `This invite was already ${invite.status}.` });
+      return;
+    }
+
+    invite.status = decision;
+    invite.respondedAt = new Date().toISOString();
+
+    const room = (db.collabRooms || []).find((r) => r.id === invite.roomId);
+    if (room) {
+      if (decision === 'accepted') {
+        const exists = room.participants.some((p) => p.id === caller.id);
+        if (!exists) {
+          room.participants.push({
+            id: caller.id,
+            name: caller.name,
+            initials: caller.initials,
+            color: caller.color,
+            role: 'participant',
+            micOn: false,
+            isSpeaking: false,
+            lastSeenAt: Date.now(),
+          });
+        }
+        room.chat.push({
+          id: `cm_${crypto.randomUUID().slice(0, 6)}`,
+          authorId: 'system',
+          authorName: 'System',
+          authorColor: '#10b981',
+          text: `@${invite.toUsername} accepted the Versus invite and entered the room!`,
+          kind: 'system',
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        room.chat.push({
+          id: `cm_${crypto.randomUUID().slice(0, 6)}`,
+          authorId: 'system',
+          authorName: 'System',
+          authorColor: '#f43f5e',
+          text: `@${invite.toUsername} declined the Versus invite.`,
+          kind: 'system',
+          createdAt: new Date().toISOString(),
+        });
+      }
+      room.updatedAt = new Date().toISOString();
+    }
+
+    writeDb(db);
+    res.json({ invite, room: decision === 'accepted' ? room || null : null });
+  });
+
+  app.post('/api/versus-invites/:inviteId/cancel', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const invite = (db.versusInvites || []).find((inv) => inv.id === req.params.inviteId);
+    if (!invite) {
+      res.status(404).json({ error: 'Invite not found.' });
+      return;
+    }
+    if (invite.fromUserId !== caller.id) {
+      res.status(403).json({ error: 'Only the host can cancel this invite.' });
+      return;
+    }
+    invite.status = 'cancelled';
+    invite.respondedAt = new Date().toISOString();
+    writeDb(db);
+    res.json({ ok: true, invite });
   });
 
   if (process.env.NODE_ENV !== 'production') {

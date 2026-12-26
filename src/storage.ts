@@ -280,19 +280,64 @@ export async function requestBrowserNotifications(): Promise<NotificationPermiss
   }
 }
 
-export function sendBrowserNotification(title: string, body: string): void {
+export interface BrowserNotifMeta {
+  tag?: string;
+  peerId?: string;
+  threadId?: string;
+}
+
+export function sendBrowserNotification(
+  title: string,
+  body: string,
+  meta?: BrowserNotifMeta
+): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
-  try {
-    const notif = new Notification(title, {
-      body,
-      icon: '/favicon.ico',
-      tag: `sage-connect-${title.slice(0, 24)}`,
-    });
-    window.setTimeout(() => notif.close(), 6500);
-  } catch {
-    // Notification constructor may be restricted in some iFrame environments
+  const tag = meta?.tag || `sage-connect-${title.slice(0, 24)}`;
+
+  const showDesktopFallback = () => {
+    try {
+      const notif = new Notification(title, {
+        body,
+        icon: '/favicon.ico',
+        tag,
+      });
+      window.setTimeout(() => notif.close(), 7000);
+    } catch {
+      // Notification constructor may be restricted in some iFrame/WebView environments
+    }
+  };
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.ready
+      .then((reg) => {
+        if (reg.active) {
+          reg.active.postMessage({
+            type: 'SHOW_MESSAGE_NOTIFICATION',
+            title,
+            body,
+            tag,
+            peerId: meta?.peerId || '',
+            threadId: meta?.threadId || '',
+          });
+        } else if (typeof reg.showNotification === 'function') {
+          return reg.showNotification(title, {
+            body,
+            icon: '/favicon.ico',
+            badge: '/favicon.ico',
+            tag,
+            data: { kind: 'message', peerId: meta?.peerId || '', threadId: meta?.threadId || '' },
+          });
+        } else {
+          showDesktopFallback();
+        }
+        return undefined;
+      })
+      .catch(() => showDesktopFallback());
+    return;
   }
+
+  showDesktopFallback();
 }
 
 export async function apiRequest<T>(

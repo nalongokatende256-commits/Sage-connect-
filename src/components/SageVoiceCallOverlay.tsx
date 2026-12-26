@@ -425,10 +425,20 @@ export default function SageVoiceCallOverlay({
     setStatusError(null);
     setPhase('connecting');
 
+    // Unlock audio playback immediately inside gesture so Sage AI replies are always audible
+    try {
+      const ctx = ensureAudioContext();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+    } catch {
+      // ignore
+    }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setMicAvailable(false);
-      setStatusError('Microphone is not supported here—you can type below and Sage AI will still reply by voice.');
-      setPhase('listening');
+      setStatusError('Microphone is not available in this view—open the full app in Chrome or type below and Sage AI will reply aloud.');
+      setPhase('permission');
       return;
     }
 
@@ -833,19 +843,49 @@ export default function SageVoiceCallOverlay({
           <div className="text-sm font-medium text-white/85">{orbPalette.label}</div>
 
           {phase === 'permission' && (
-            <button
-              type="button"
-              onClick={() => void requestMicAndStart()}
-              className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-extrabold shadow-lg cursor-pointer hover:opacity-90"
-            >
-              <i className="fa-solid fa-microphone mr-2" />
-              Allow Microphone to Speak
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => void requestMicAndStart()}
+                className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-extrabold shadow-lg cursor-pointer hover:opacity-90"
+              >
+                <i className="fa-solid fa-microphone mr-2" />
+                Allow Microphone to Speak
+              </button>
+
+              {(() => {
+                let inFrame = false;
+                try {
+                  inFrame = window.self !== window.top;
+                } catch {
+                  inFrame = true;
+                }
+                if (!inFrame) return null;
+                return (
+                  <div className="pt-1">
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold shadow"
+                    >
+                      <i className="fa-solid fa-arrow-up-right-from-square" />
+                      <span>Open Full App in Chrome</span>
+                    </a>
+                  </div>
+                );
+              })()}
+            </div>
           )}
 
           {statusError && (
-            <div className="text-xs text-rose-200 bg-rose-500/20 border border-rose-400/30 rounded-2xl px-3.5 py-2">
-              {statusError}
+            <div className="text-xs text-rose-100 bg-rose-500/20 border border-rose-400/35 rounded-2xl px-3.5 py-2.5 space-y-1">
+              <div>{statusError}</div>
+              {phase === 'permission' && (
+                <div className="text-[11px] text-amber-200/95 leading-snug">
+                  Tap the <strong>lock / sliders icon</strong> in Chrome&apos;s top bar → <strong>Permissions</strong> → allow <strong>Microphone</strong>, then tap <strong>Allow Microphone to Speak</strong>.
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1310,19 +1310,8 @@ export default function VideoCallOverlay({
     if (!call) return;
     pendingIncomingRef.current = call;
 
-    // Directly accept inside the user gesture so browser audio autoplay & mic prompt both work reliably!
-    const micPerm = await queryMediaPermState('microphone');
-    const camPerm = call.mode === 'video' ? await queryMediaPermState('camera') : 'granted';
-    if (micPerm === 'denied' || (call.mode === 'video' && camPerm === 'denied')) {
-      setPermIntent('incoming');
-      setPermError(
-        'Microphone permission is blocked on this device. Retry permission or join in Listen & Chat mode.'
-      );
-      setPhase('permission_prompt');
-      return;
-    }
-    // Unlock playback immediately inside the Answer tap gesture
-    relayClientRef.current?.unlockPlayback();
+    // Unlock audio & request mic/camera directly inside the Answer tap gesture!
+    relayClientRef.current?.unlockAllAudio();
     await completeIncomingAccept(call, null);
   }, [incomingCall, completeIncomingAccept]);
 
@@ -1543,13 +1532,31 @@ export default function VideoCallOverlay({
           </div>
 
           {permError && (
-            <div className="bg-rose-950/70 border border-rose-500/50 text-rose-100 text-[11px] font-semibold p-3 rounded-2xl text-left space-y-1.5">
+            <div className="bg-rose-950/75 border border-rose-500/50 text-rose-100 text-[11px] font-semibold p-3 rounded-2xl text-left space-y-2">
               <div>{permError}</div>
-              {isAndroidWebViewHost() && (
-                <div className="text-[10px] text-amber-200 leading-relaxed">
-                  Android APK wrappers like AppsGeyser block live calls unless microphone permission is enabled in the APK builder itself. For real phone mic popups and full two-way calls, open Sage Connect in Chrome and tap &ldquo;Add to Home screen&rdquo;.
-                </div>
-              )}
+              <div className="text-[10.5px] text-amber-200 leading-relaxed">
+                <strong>Quick Fix:</strong> Tap the <strong>lock / sliders icon</strong> at the top of Chrome&apos;s address bar → <strong>Permissions</strong> → set <strong>Microphone</strong>{needsCam ? ' & Camera' : ''} to <strong>Allow</strong>, then tap the green button below.
+              </div>
+              {(() => {
+                let inFrame = false;
+                try {
+                  inFrame = window.self !== window.top;
+                } catch {
+                  inFrame = true;
+                }
+                if (!inFrame && !isAndroidWebViewHost()) return null;
+                return (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold"
+                  >
+                    <i className="fa-solid fa-arrow-up-right-from-square" />
+                    <span>Open Full App in Chrome</span>
+                  </a>
+                );
+              })()}
             </div>
           )}
 

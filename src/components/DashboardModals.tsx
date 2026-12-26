@@ -41,7 +41,7 @@ import SageVoiceCallOverlay from './SageVoiceCallOverlay';
 import FinanceCapitalHub from './FinanceCapitalHub';
 import TasksWorkflowHub from './TasksWorkflowHub';
 import SageAiChatView, { SageChatMessage, SageImageAspectRatio } from './SageAiChatView';
-import WorkspaceStudioHub from './WorkspaceStudioHub';
+import WorkspaceStudioNew from './workspace/WorkspaceStudioNew';
 import SageDeviceStorageCard from './SageDeviceStorageCard';
 import UserManualHub from './UserManualHub';
 import SettingsDarkView from './SettingsDarkView';
@@ -69,6 +69,8 @@ interface DashboardModalsProps {
   prefs: MemberPreferences;
   onUpdatePrefs: (patch: Partial<MemberPreferences>) => void;
   initialChatPeerId?: string | null;
+  initialWorkspaceRoomId?: string | null;
+  onClearInitialWorkspaceRoom?: () => void;
   onStartCall?: (peer: MemberProfile, mode: CallMode) => void;
   localPhotoUrl?: string | null;
   onUpdateLocalPhoto?: (url: string | null) => void;
@@ -139,6 +141,8 @@ export default function DashboardModals({
   prefs,
   onUpdatePrefs,
   initialChatPeerId,
+  initialWorkspaceRoomId,
+  onClearInitialWorkspaceRoom,
   onStartCall,
   localPhotoUrl,
   onUpdateLocalPhoto,
@@ -274,8 +278,8 @@ export default function DashboardModals({
   const isAdmin = isAdminOrOwnerRole(currentMember.role);
 
   useEffect(() => {
-    if (isGuest || !currentMember.id) {
-      setRawCallHistory([]);
+    if (isGuest || !currentMember.id || activeModal !== 'sage') {
+      if (isGuest || !currentMember.id) setRawCallHistory([]);
       return;
     }
     return subscribeCallHistory(
@@ -285,7 +289,7 @@ export default function DashboardModals({
         // Leave empty silently if call history cannot be read right now
       }
     );
-  }, [currentMember.id, isGuest]);
+  }, [currentMember.id, isGuest, activeModal]);
 
   useEffect(() => {
     let active = true;
@@ -856,16 +860,20 @@ export default function DashboardModals({
             : 'subpanel-body space-y-3'
         }
       >
-        {/* WORKSPACE STUDIO (Quick Notes, Radial Wheel, Slide Design, Deck, Rehearse & Export) */}
+        {/* WORKSPACE STUDIO (Setup, Versus Split-Screen, Dual Radial Wheel, Live Mic & Accept/Reject Proposals) */}
         {activeModal === 'workspace' && (
-          <WorkspaceStudioHub
+          <WorkspaceStudioNew
             company={company}
             currentMember={currentMember}
+            members={members}
             events={workspace.events || []}
             soundEnabled={prefs.soundEnabled}
+            localPhotoUrl={localPhotoUrl}
+            initialRoomId={initialWorkspaceRoomId}
+            onClearInitialRoom={onClearInitialWorkspaceRoom}
             getToken={getToken}
             onBack={onClose}
-            onOpenTeams={() => onOpenModal('teams')}
+            onOpenNotifications={() => onOpenModal('notifications')}
           />
         )}
 
@@ -1543,7 +1551,6 @@ export default function DashboardModals({
             micFeedback={micFeedback}
             gpsPermission={gpsPermission}
             gpsError={gpsError}
-            getToken={getToken}
             onBack={onClose}
             onOpenModal={onOpenModal}
             onUpdatePrefs={onUpdatePrefs}
@@ -1570,6 +1577,10 @@ export default function DashboardModals({
               if (payload?.workspace) {
                 updateWorkspace(() => payload.workspace!);
               }
+            }}
+            getToken={getToken}
+            onUpdateUsername={(uname) => {
+              onUpdateCurrentMember({ ...currentMember, username: uname });
             }}
           />
         )}

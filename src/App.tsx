@@ -126,6 +126,7 @@ class AppErrorBoundary extends Component<
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [secretSessionToken, setSecretSessionToken] = useState<string | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [currentMember, setCurrentMember] = useState<MemberProfile | null>(null);
@@ -150,8 +151,25 @@ export default function App() {
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(false);
   const notifiedIdsRef = useRef<Set<string>>(new Set());
   const dmTimestampMapRef = useRef<Record<string, number>>({});
+  const notifiedVersusIdsRef = useRef<Set<string>>(new Set());
+  const [incomingVersusInvites, setIncomingVersusInvites] = useState<
+    {
+      id: string;
+      roomId: string;
+      roomTitle: string;
+      inviteCode: string;
+      fromUserId: string;
+      fromName: string;
+      fromUsername: string;
+      fromColor: string;
+      toUsername: string;
+    }[]
+  >([]);
+  const [pendingWorkspaceRoomId, setPendingWorkspaceRoomId] = useState<string | null>(null);
+  const [versusRespondingId, setVersusRespondingId] = useState<string | null>(null);
 
   // UI overlays
   const [boardOpen, setBoardOpen] = useState(false);
@@ -239,7 +257,10 @@ export default function App() {
       };
       setNotifications((prev) => [entry, ...prev].slice(0, 40));
       if (triggerDesktop) {
-        sendBrowserNotification(item.title, item.body);
+        sendBrowserNotification(item.title, item.body, {
+          tag: item.peerId ? `sage-dm-${item.peerId}` : `sage-notif-${item.kind}`,
+          peerId: item.peerId,
+        });
         playUiChime(myPrefs.soundEnabled, 880);
       }
     },
@@ -324,6 +345,43 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
+        // Restore persistent Secret ID / company session cookie automatically until explicit logout
+        try {
+          const resp = await fetch('/api/auth/me', {
+            method: 'GET',
+            credentials: 'include',
+            headers: { 'X-Requested-With': 'SageConnect' },
+          });
+          if (resp.ok) {
+            const data = (await resp.json().catch(() => ({}))) as {
+              token?: string;
+              company?: CompanyInfo;
+              member?: MemberProfile;
+              members?: MemberProfile[];
+            };
+            if (data.token && data.company && data.member) {
+              clearGuestSession();
+              setIsGuest(false);
+              setSecretSessionToken(data.token);
+              setCompany(data.company);
+              setCurrentMember(data.member);
+              setMembers(Array.isArray(data.members) && data.members.length > 0 ? data.members : [data.member]);
+              setAllOrgs([
+                {
+                  orgId: data.company.id,
+                  orgName: data.company.name,
+                  industry: data.company.industry,
+                  role: data.member.role,
+                  position: data.member.position,
+                },
+              ]);
+              setAuthReady(true);
+              return;
+            }
+          }
+        } catch {
+          // Offline or no persistent cookie session; fall through to guest check
+        }
         // Resume existing guest session automatically if one is active in localStorage
         const hasSavedGuest = Boolean(localStorage.getItem(GUEST_SESSION_KEY));
         if (hasSavedGuest) {
@@ -331,6 +389,7 @@ export default function App() {
           return;
         }
         setIsGuest(false);
+        setSecretSessionToken(null);
         setCompany(null);
         setCurrentMember(null);
         setMembers([]);
@@ -372,20 +431,131 @@ export default function App() {
     return () => unsub();
   }, [enterGuestWorkspace, loadWorkspace]);
 
+  // Load caller's global @username and poll incoming Versus Mode invite notifications everywhere
+  useEffect(() => {
+    if (!currentMember || !company || isGuest) return;
+    let active = true;
+    const syncUsernameAndInbox = async () => {
+      try {
+        const token = await getEffectiveToken();
+        const headers: Record<string, string> = {
+          'X-Requested-With': 'SageConnect',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        };
+        if (!currentMember.username) {
+          const uResp = await fetch('/api/usernames/me', { credentials: 'include', headers });
+          if (uResp.ok) {
+            const uData = (await uResp.json().catch(() => ({}))) as { username?: string | null };
+            if (active && uData.username) {
+              setCurrentMember((prev) => (prev ? { ...prev, username: uData.username! } : prev));
+            }
+          }
+        }
+        const resp = await fetch('/api/versus-invites/inbox', { credentials: 'include', headers });
+        if (!resp.ok || !active) return;
+        const data = (await resp.json().catch(() => ({}))) as {
+          invites?: {
+            id: string;
+            roomId: string;
+            roomTitle: string;
+            inviteCode: string;
+            fromUserId: string;
+            fromName: string;
+            fromUsername: string;
+            fromColor: string;
+            toUsername: string;
+          }[];
+        };
+        const list = Array.isArray(data.invites) ? data.invites : [];
+        setIncomingVersusInvites(list);
+        for (const inv of list) {
+          if (!notifiedVersusIdsRef.current.has(inv.id)) {
+            notifiedVersusIdsRef.current.add(inv.id);
+            playUiChime(myPrefs.soundEnabled, 920);
+            sendBrowserNotification(
+              `Versus Invite from @${inv.fromUsername}`,
+              `${inv.fromName} invited you to "${inv.roomTitle}". Tap to accept and enter!`
+            );
+            setNotifications((prev) => [
+              {
+                id: `vi_${inv.id}`,
+                kind: 'message',
+                title: `Versus Invite from @${inv.fromUsername}`,
+                body: `Invited you to "${inv.roomTitle}"`,
+                createdAt: new Date().toISOString(),
+                read: false,
+              },
+              ...prev.slice(0, 39),
+            ]);
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    void syncUsernameAndInbox();
+    const id = window.setInterval(() => void syncUsernameAndInbox(), 4000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [currentMember?.id, currentMember?.username, company?.id, isGuest, myPrefs.soundEnabled]);
+
+  const handleRespondVersusInvite = async (inviteId: string, decision: 'accept' | 'decline') => {
+    setVersusRespondingId(inviteId);
+    try {
+      const token = await getEffectiveToken();
+      const resp = await fetch(`/api/versus-invites/${inviteId}/respond`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SageConnect',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ decision }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { room?: { id: string } };
+      setIncomingVersusInvites((prev) => prev.filter((x) => x.id !== inviteId));
+      if (resp.ok && decision === 'accept' && data.room?.id) {
+        setPendingWorkspaceRoomId(data.room.id);
+        setActiveModal('workspace');
+        playUiChime(myPrefs.soundEnabled, 980);
+      }
+    } catch {
+      // Leave user in app gracefully
+    } finally {
+      setVersusRespondingId(null);
+    }
+  };
+
   // Receive Answer / Decline events from background Service Worker notifications
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; action?: string; callId?: string } | undefined;
+      const data = event.data as
+        | { type?: string; action?: string; callId?: string; peerId?: string }
+        | undefined;
       if (
         data?.type === 'SAGE_CALL_ACTION' &&
         (data.action === 'answer' || data.action === 'decline') &&
         data.callId
       ) {
         setSwCallAction({ callId: data.callId, action: data.action });
+      } else if (data?.type === 'SAGE_OPEN_CHAT') {
+        setQuickChatPeerId(data.peerId || null);
+        setActiveModal('messages');
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const openChatPeer = params.get('openChat');
+      if (openChatPeer !== null) {
+        setQuickChatPeerId(openChatPeer || null);
+        setActiveModal('messages');
+      }
+    }
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
   }, []);
 
@@ -616,10 +786,10 @@ export default function App() {
         if (t.updatedAtMs > prevMs) {
           dmTimestampMapRef.current[t.threadId] = t.updatedAtMs;
           const peer = members.find((m) => m.id === t.peerUid);
-          if (activeModalRef.current !== 'messages') {
+          if (activeModalRef.current !== 'messages' || document.hidden) {
             pushNotification({
               id: `dm-${t.threadId}-${t.updatedAtMs}`,
-              title: `New Message from ${peer?.fullName || 'Contact'}`,
+              title: `${peer?.fullName || 'New Message'}`,
               body: t.lastMessagePreview || 'Sent you a message',
               kind: 'message',
               targetModal: 'messages',
@@ -728,11 +898,14 @@ export default function App() {
   );
 
   const getEffectiveToken = useCallback(async (): Promise<string | null> => {
+    if (secretSessionToken) {
+      return secretSessionToken;
+    }
     if (isGuest) {
       return fetchGuestApiToken(currentMember?.fullName || 'Guest User');
     }
     return currentFirebaseToken();
-  }, [isGuest, currentMember?.fullName]);
+  }, [secretSessionToken, isGuest, currentMember?.fullName]);
 
   const handleEnableBrowserNotifs = useCallback(async () => {
     const res = await requestBrowserNotifications();
@@ -768,15 +941,34 @@ export default function App() {
     );
   }
 
-  if ((!firebaseUser && !isGuest) || !company || !currentMember) {
+  if ((!firebaseUser && !isGuest && !secretSessionToken) || !company || !currentMember) {
     return (
       <AppErrorBoundary>
         <AuthPortal
           firebaseUser={firebaseUser}
           onEnterGuest={(guestName) => enterGuestWorkspace(guestName)}
+          onSecretIdSession={({ token, org, member }) => {
+            clearGuestSession();
+            setIsGuest(false);
+            setSecretSessionToken(token);
+            setCompany(org);
+            setCurrentMember(member);
+            setMembers([member]);
+            setAllOrgs([
+              {
+                orgId: org.id,
+                orgName: org.name,
+                industry: org.industry,
+                role: member.role,
+                position: member.position,
+              },
+            ]);
+            setWorkspace(emptyWorkspace());
+          }}
           onOrgSelected={async ({ org, member, allOrgs: orgList }) => {
             clearGuestSession();
             setIsGuest(false);
+            setSecretSessionToken(null);
             setCompany(org);
             setCurrentMember(member);
             setAllOrgs(orgList);
@@ -890,6 +1082,12 @@ export default function App() {
     }
     clearGuestSession();
     setIsGuest(false);
+    setSecretSessionToken(null);
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'SageConnect' },
+    }).catch(() => undefined);
     await firebaseSignOut(auth).catch(() => undefined);
     setCompany(null);
     setCurrentMember(null);
@@ -960,6 +1158,46 @@ export default function App() {
         {shareToast && (
           <div className="absolute top-16 right-4 z-50 bg-slate-900/90 text-white text-[11px] font-bold px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
             {shareToast}
+          </div>
+        )}
+
+        {/* GLOBAL FLOATING VERSUS INVITE NOTIFICATION BANNER */}
+        {incomingVersusInvites.length > 0 && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[5000] w-[calc(100%-24px)] max-w-[440px] rounded-2xl bg-[#0f172a]/98 border-2 border-blue-500 shadow-[0_14px_40px_rgba(37,99,235,0.45)] p-3.5 text-white flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <span
+                className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-black text-white shrink-0 ring-2 ring-sky-400"
+                style={{ background: incomingVersusInvites[0].fromColor || '#2563eb' }}
+              >
+                <i className="fa-solid fa-people-arrows" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-black text-sky-300 truncate">
+                  Versus Invite from @{incomingVersusInvites[0].fromUsername}
+                </div>
+                <div className="text-[11px] font-bold text-white truncate">
+                  {incomingVersusInvites[0].roomTitle}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={versusRespondingId === incomingVersusInvites[0].id}
+                onClick={() => void handleRespondVersusInvite(incomingVersusInvites[0].id, 'accept')}
+                className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer"
+              >
+                Accept
+              </button>
+              <button
+                type="button"
+                disabled={versusRespondingId === incomingVersusInvites[0].id}
+                onClick={() => void handleRespondVersusInvite(incomingVersusInvites[0].id, 'decline')}
+                className="px-2.5 py-2 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white text-[11px] font-extrabold cursor-pointer"
+              >
+                Decline
+              </button>
+            </div>
           </div>
         )}
 
@@ -1057,6 +1295,8 @@ export default function App() {
           prefs={myPrefs}
           onUpdatePrefs={updatePrefs}
           initialChatPeerId={quickChatPeerId}
+          initialWorkspaceRoomId={pendingWorkspaceRoomId}
+          onClearInitialWorkspaceRoom={() => setPendingWorkspaceRoomId(null)}
           onStartCall={(peer, mode) => {
             if (notifPermission === 'default') {
               void handleEnableBrowserNotifs();
@@ -1154,6 +1394,38 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* WhatsApp-style Phone Notifications prompt banner (shows once permission is unset) */}
+        {notifPermission === 'default' && !notifBannerDismissed && !activeModal && (
+          <div className="relative z-20 mt-1.5 rounded-2xl bg-gradient-to-r from-[#0f2957] to-[#0b5263] border border-sky-300/35 px-3 py-2 flex items-center justify-between gap-2.5 text-white shadow-lg shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <span className="w-8 h-8 rounded-xl bg-emerald-400/20 text-emerald-300 flex items-center justify-center shrink-0">
+                <i className="fa-solid fa-bell text-xs" />
+              </span>
+              <div className="min-w-0 leading-tight">
+                <div className="text-[11px] font-extrabold truncate">Turn on Phone Notifications</div>
+                <div className="text-[10px] text-sky-200/90 truncate">Get message &amp; call alerts like WhatsApp</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleEnableBrowserNotifs()}
+                className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10.5px] font-extrabold cursor-pointer"
+              >
+                Allow
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss notification prompt"
+                onClick={() => setNotifBannerDismissed(true)}
+                className="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-xmark" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Responsive Phone (polished sleek grid + real-data cards + large dock) + PC (2-column workspace) */}
         <div className="relative z-10 desktop-workspace-grid flex-1 min-h-0 flex flex-col">

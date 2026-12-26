@@ -246,8 +246,8 @@ const SECTIONS: ManualSection[] = [
   {
     id: 'storage',
     tabLabel: 'Storage',
-    title: 'Sage Connect Folder & App Code',
-    subtitle: 'Save files permanently to your phone/PC storage and download your app source code.',
+    title: 'Sage Connect Device Folder & Backups',
+    subtitle: 'Save files permanently to your phone or PC storage so they stay safe.',
     icon: 'fa-folder-open',
     accent: 'from-slate-700 to-blue-700',
     image: deviceStorageImg,
@@ -266,17 +266,17 @@ const SECTIONS: ManualSection[] = [
         detail: 'Sage Connect creates Documents, Presentations, Chats, Finance, Media, and Backups automatically.',
       },
       {
-        heading: '3. Download all app source code (.zip)',
-        detail: 'Inside Settings > Storage & Sync, tap “Download All App Codes (.zip)” to download a clean copy of the complete app source code.',
+        heading: '3. Back up & restore anytime',
+        detail: 'Save a full snapshot of your workspace into Backups or restore a previous backup right from Settings > Storage & Sync.',
       },
     ],
     buttonsGuide: [
       { name: 'Connect Folder', does: 'Creates the real Sage Connect folder on your device storage (or uses direct download fallback on unsupported browsers).' },
-      { name: 'Download App Code (.zip)', does: 'Packages all clean project source files into one downloadable ZIP archive.' },
+      { name: 'Save / Restore Backup', does: 'Saves your company workspace backup to Backups and lets you restore it safely anytime.' },
       { name: 'Settings Search', does: 'Quickly find any toggle, permission, sync option, or help guide.' },
     ],
     tips: [
-      'Your secret API keys and runtime database files are automatically excluded from source code ZIP exports for safety.',
+      'Files saved to your Sage Connect folder remain on your device storage even if you clear browser data or uninstall the app.',
     ],
   },
 ];

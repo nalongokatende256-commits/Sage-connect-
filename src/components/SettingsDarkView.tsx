@@ -10,10 +10,10 @@ import { playUiChime } from '../storage';
 import {
   getConnectedFolderInfo,
   SAGE_FOLDER_NAME,
-  saveFileToSageConnect,
 } from '../services/deviceFolderStorage';
 import SageDeviceStorageCard from './SageDeviceStorageCard';
 import ConfirmDeleteModal from './ConfirmDeleteModal';
+import DevicePermissionsSheet from './DevicePermissionsSheet';
 
 interface SettingsDarkViewProps {
   company: CompanyInfo;
@@ -28,7 +28,6 @@ interface SettingsDarkViewProps {
   micFeedback: string | null;
   gpsPermission: 'granted' | 'denied' | 'prompt' | 'unknown' | 'unsupported';
   gpsError: string | null;
-  getToken: () => Promise<string | null>;
   onBack: () => void;
   onOpenModal: (modal: ActiveModalType) => void;
   onUpdatePrefs: (patch: Partial<MemberPreferences>) => void;
@@ -41,6 +40,8 @@ interface SettingsDarkViewProps {
   onRequestLocation: () => void;
   getBackupPayload: () => unknown;
   onRestoreBackup?: (restored: unknown) => void;
+  getToken?: () => Promise<string | null>;
+  onUpdateUsername?: (username: string) => void;
 }
 
 const WS_PREFS_KEY = 'sage_workspace_prefs_v1';
@@ -88,7 +89,6 @@ export default function SettingsDarkView({
   micFeedback,
   gpsPermission,
   gpsError,
-  getToken,
   onBack,
   onOpenModal,
   onUpdatePrefs,
@@ -101,17 +101,61 @@ export default function SettingsDarkView({
   onRequestLocation,
   getBackupPayload,
   onRestoreBackup,
+  getToken,
+  onUpdateUsername,
 }: SettingsDarkViewProps) {
+  const [usernameDraft, setUsernameDraft] = useState(currentMember.username || '');
+  const [usernameSaving, setUsernameSaving] = useState(false);
+  const [usernameFeedback, setUsernameFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  useEffect(() => {
+    setUsernameDraft(currentMember.username || '');
+  }, [currentMember.username]);
+
+  const handleSaveUsername = async () => {
+    const clean = usernameDraft.trim().replace(/^@+/, '').toLowerCase();
+    if (!clean || !getToken) return;
+    setUsernameSaving(true);
+    setUsernameFeedback(null);
+    try {
+      const token = await getToken();
+      const resp = await fetch('/api/usernames/claim', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SageConnect',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ username: clean }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { username?: string; error?: string };
+      if (!resp.ok || !data.username) {
+        setUsernameFeedback({
+          ok: false,
+          msg: data.error || 'Username already used. Please choose another username.',
+        });
+        return;
+      }
+      setUsernameDraft(data.username);
+      onUpdateUsername?.(data.username);
+      setUsernameFeedback({ ok: true, msg: `Saved! People can now find you as @${data.username}` });
+    } catch {
+      setUsernameFeedback({ ok: false, msg: 'Could not verify username right now.' });
+    } finally {
+      setUsernameSaving(false);
+    }
+  };
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [wsPrefs, setWsPrefs] = useState<WorkspacePrefs>(readWsPrefs);
   const [expandedPanel, setExpandedPanel] = useState<
     null | 'storage' | 'shortcuts' | 'orgs' | 'ai' | 'notifications' | 'wheel'
   >(null);
-  const [downloadingCode, setDownloadingCode] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [folderConnected, setFolderConnected] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [showPermSheet, setShowPermSheet] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -138,42 +182,6 @@ export default function SettingsDarkView({
       return next;
     });
     playUiChime(prefs.soundEnabled, 700);
-  };
-
-  const handleDownloadAllSourceCode = async () => {
-    if (downloadingCode) return;
-    setDownloadingCode(true);
-    try {
-      const token = await getToken();
-      if (!token) {
-        throw new Error('Please sign in or enter Guest Mode to download the source code.');
-      }
-      const resp = await fetch('/api/export/source', {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!resp.ok) {
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Could not export app source code.');
-      }
-      const blob = await resp.blob();
-      const fileName = `sage-connect-source-${new Date().toISOString().slice(0, 10)}.zip`;
-      const saved = await saveFileToSageConnect({
-        subfolder: 'Backups',
-        filename: fileName,
-        content: blob,
-        mimeType: 'application/zip',
-        fallbackDownload: true,
-      });
-      showToast(saved.message || `Downloaded ${fileName}`);
-      playUiChime(prefs.soundEnabled, 860);
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Download failed.');
-    } finally {
-      setDownloadingCode(false);
-    }
   };
 
   const q = query.trim().toLowerCase();
@@ -274,7 +282,7 @@ export default function SettingsDarkView({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search settings, source code, folder, theme..."
+            placeholder="Search settings, folder, notifications, microphone..."
             className="w-full bg-[#0b111a] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-400 outline-none focus:border-sky-400/60"
           />
         </div>
@@ -323,29 +331,48 @@ export default function SettingsDarkView({
           </div>
         </button>
 
-        {/* PROMINENT SOURCE CODE DOWNLOAD CARD */}
-        {match('download', 'source', 'code', 'zip', 'export', 'backup', 'app codes') && (
-          <div className="rounded-2xl bg-gradient-to-br from-[#13293d] to-[#16344a] border border-sky-400/30 p-4 space-y-2.5">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-300 flex items-center justify-center shrink-0">
-                <i className="fa-solid fa-file-zipper text-lg" />
+        {/* UNIQUE USERNAME (@handle) — Globally Unique Search ID */}
+        {!isGuest && getToken && (
+          <div className="rounded-2xl bg-[#182230] border border-white/[0.08] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                <i className="fa-solid fa-at text-sky-400" />
+                <span>Your Unique Username</span>
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[13.5px] font-extrabold text-white">Download Complete App Code (.zip)</div>
-                <p className="text-[11.5px] text-slate-300 leading-relaxed mt-0.5">
-                  Download every clean source file of Sage Connect (excluding secret keys &amp; runtime database) directly to your device.
-                </p>
-              </div>
+              {currentMember.username && (
+                <span className="text-[10.5px] font-bold text-emerald-300">
+                  @{currentMember.username}
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              disabled={downloadingCode}
-              onClick={() => void handleDownloadAllSourceCode()}
-              className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 text-xs font-extrabold cursor-pointer flex items-center justify-center gap-2 transition-colors"
-            >
-              <i className={`fa-solid ${downloadingCode ? 'fa-spinner fa-spin' : 'fa-download'}`} />
-              <span>{downloadingCode ? 'Preparing ZIP package…' : 'Download All App Codes (.zip)'}</span>
-            </button>
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">@</span>
+                <input
+                  type="text"
+                  value={usernameDraft}
+                  onChange={(e) => {
+                    setUsernameDraft(e.target.value.replace(/^@+/, '').toLowerCase());
+                    setUsernameFeedback(null);
+                  }}
+                  placeholder="pick_unique_name"
+                  className="w-full rounded-xl bg-[#0b111a] border border-white/15 pl-7 pr-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={usernameSaving || usernameDraft.trim().length < 3}
+                onClick={() => void handleSaveUsername()}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                {usernameSaving ? 'Checking…' : 'Save'}
+              </button>
+            </div>
+            {usernameFeedback && (
+              <div className={`text-[10.5px] font-bold ${usernameFeedback.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {usernameFeedback.msg}
+              </div>
+            )}
           </div>
         )}
 
@@ -597,6 +624,27 @@ export default function SettingsDarkView({
                   </button>
                 </div>
               )}
+              {match('microphone', 'camera', 'files', 'gallery', 'mic', 'gps', 'location', 'permissions') && (
+                <Row
+                  icon="fa-shield-halved"
+                  iconColor="text-teal-300"
+                  title="All Phone Permissions"
+                  sub="Camera, Microphone, Files, Gallery, Alerts & Location"
+                  right={
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowPermSheet(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-teal-500/20 text-teal-200 text-xs font-bold cursor-pointer"
+                    >
+                      Manage
+                    </button>
+                  }
+                  onClick={() => setShowPermSheet(true)}
+                />
+              )}
               {match('microphone', 'mic', 'gps', 'location', 'permissions') && (
                 <Row
                   icon="fa-microphone"
@@ -723,6 +771,16 @@ export default function SettingsDarkView({
           </button>
         </div>
       </main>
+
+      <DevicePermissionsSheet
+        isOpen={showPermSheet}
+        onClose={() => setShowPermSheet(false)}
+        soundEnabled={prefs.soundEnabled}
+        notifPermission={notifPermission}
+        gpsPermission={gpsPermission}
+        onEnableNotifications={onEnableBrowserNotifs}
+        onRequestLocation={onRequestLocation}
+      />
 
       <ConfirmDeleteModal
         open={confirmSignOut}
