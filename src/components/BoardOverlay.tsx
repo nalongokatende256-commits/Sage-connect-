@@ -26,6 +26,16 @@ export const BOARD_ITEMS: BoardItemDef[] = [
   { id: 15, icon: 'fa-chart-pie', label: '15. Live Workspace Totals' },
 ];
 
+export type AppThemeId = 'light' | 'ocean' | 'emerald' | 'royal' | 'dark';
+
+const THEME_OPTIONS: { id: AppThemeId; label: string; swatch: string }[] = [
+  { id: 'light', label: 'Vibrant', swatch: 'linear-gradient(135deg,#38bdf8,#ffffff,#34d399)' },
+  { id: 'ocean', label: 'Ocean', swatch: 'linear-gradient(135deg,#0284c7,#38bdf8,#bae6fd)' },
+  { id: 'emerald', label: 'Emerald', swatch: 'linear-gradient(135deg,#059669,#34d399,#bbf7d0)' },
+  { id: 'royal', label: 'Royal', swatch: 'linear-gradient(135deg,#6d28d9,#a855f7,#f472b6)' },
+  { id: 'dark', label: 'Dark', swatch: 'linear-gradient(135deg,#0f172a,#1e293b,#38bdf8)' },
+];
+
 interface BoardOverlayProps {
   boardOpen: boolean;
   onCloseBoard: () => void;
@@ -38,24 +48,27 @@ interface BoardOverlayProps {
   workspace: CompanyWorkspace;
   updateWorkspace: (updater: (prev: CompanyWorkspace) => CompanyWorkspace) => void;
   soundEnabled: boolean;
+  onToggleSound?: () => void;
+  systemActive?: boolean;
+  onToggleSystemActive?: () => void;
+  theme?: AppThemeId;
+  onChangeTheme?: (theme: AppThemeId) => void;
   onOpenModal?: (modal: ActiveModalType) => void;
-  onOpenCollections?: (docId?: string, trigger?: 'excel' | 'chart' | 'calendar' | null) => void;
 }
 
-const MENU_QUICK_TOOLS: { label: string; icon: string; modal?: ActiveModalType; collections?: boolean }[] = [
-  { label: 'Sage Count', icon: 'fa-scale-balanced', modal: 'sagecount' },
-  { label: 'Calls', icon: 'fa-video', modal: 'calls' },
-  { label: 'Comrades', icon: 'fa-user-group', modal: 'comrades' },
-  { label: 'Learn', icon: 'fa-graduation-cap', modal: 'learn' },
-  { label: 'Stories', icon: 'fa-face-smile', modal: 'stories' },
-  { label: 'Quiz', icon: 'fa-bolt', modal: 'quiz' },
-  { label: 'Calendar', icon: 'fa-calendar-days', modal: 'calendar' },
-  { label: 'Maps', icon: 'fa-map-location-dot', modal: 'maps' },
-  { label: 'Charts', icon: 'fa-chart-pie', modal: 'charts' },
-  { label: 'Quick Note', icon: 'fa-feather-pointed', modal: 'quicknote' },
-  { label: 'Calculator', icon: 'fa-calculator', modal: 'calculator' },
-  { label: 'Insights', icon: 'fa-chart-line', modal: 'insights' },
-  { label: 'Collections', icon: 'fa-layer-group', collections: true },
+const MENU_QUICK_TOOLS: { label: string; icon: string; color: string; modal: ActiveModalType }[] = [
+  { label: 'Meetings', icon: 'fa-people-group', color: 'text-violet-300', modal: 'meetings' },
+  { label: 'Excel', icon: 'fa-table-cells', color: 'text-emerald-300', modal: 'excel' },
+  { label: 'Calls', icon: 'fa-video', color: 'text-sky-300', modal: 'calls' },
+  { label: 'Sage AI', icon: 'fa-wand-magic-sparkles', color: 'text-amber-300', modal: 'sage' },
+  { label: 'Finance', icon: 'fa-wallet', color: 'text-teal-300', modal: 'binance' },
+  { label: 'Calendar', icon: 'fa-calendar-days', color: 'text-rose-300', modal: 'calendar' },
+  { label: 'Sage Count', icon: 'fa-scale-balanced', color: 'text-cyan-300', modal: 'sagecount' },
+  { label: 'Charts', icon: 'fa-chart-pie', color: 'text-fuchsia-300', modal: 'charts' },
+  { label: 'Comrades', icon: 'fa-user-group', color: 'text-indigo-300', modal: 'comrades' },
+  { label: 'Learn', icon: 'fa-graduation-cap', color: 'text-lime-300', modal: 'learn' },
+  { label: 'Quick Note', icon: 'fa-feather-pointed', color: 'text-orange-300', modal: 'quicknote' },
+  { label: 'Calculator', icon: 'fa-calculator', color: 'text-slate-200', modal: 'calculator' },
 ];
 
 export default function BoardOverlay({
@@ -70,9 +83,14 @@ export default function BoardOverlay({
   workspace,
   updateWorkspace,
   soundEnabled,
+  onToggleSound,
+  systemActive = true,
+  onToggleSystemActive,
+  theme = 'light',
+  onChangeTheme,
   onOpenModal,
-  onOpenCollections,
 }: BoardOverlayProps) {
+  const [boardExpanded, setBoardExpanded] = useState(false);
   // 1. Marketplace
   const [mkTitle, setMkTitle] = useState('');
   const [mkPrice, setMkPrice] = useState('');
@@ -227,17 +245,131 @@ export default function BoardOverlay({
     <>
       <div className={`slide-board ${boardOpen ? 'active' : ''}`}>
         <div className="board-header">
-          <h3>
-            <i className="fa-solid fa-list-check mr-1.5" /> {company.name} Board (15 Tools)
-          </h3>
-          <button type="button" className="close-board" onClick={onCloseBoard}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-black text-white shrink-0 shadow"
+              style={{ backgroundColor: currentMember.color || '#2563eb' }}
+            >
+              {currentMember.initials}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-black text-white truncate">{currentMember.fullName}</div>
+              <div className="text-[10.5px] text-sky-300 font-bold truncate">
+                {currentMember.username ? `@${currentMember.username} · ` : ''}{company.name}
+              </div>
+            </div>
+          </div>
+          <button type="button" className="close-board" onClick={onCloseBoard} aria-label="Close menu">
             <i className="fa-solid fa-xmark" />
           </button>
         </div>
-        <div className="board-items-list">
-          {(onOpenModal || onOpenCollections) && (
-            <div className="mb-3 pb-3 border-b border-white/10">
-              <div className="text-[11px] font-bold text-slate-300 mb-2">App Tools</div>
+
+        <div className="board-items-list space-y-3">
+          {/* Theme Switcher */}
+          {onChangeTheme && (
+            <div className="rounded-2xl bg-white/10 border border-white/10 p-3 space-y-2">
+              <div className="text-[11px] font-black text-sky-300 flex items-center gap-1.5">
+                <i className="fa-solid fa-palette" />
+                <span>App Theme</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {THEME_OPTIONS.map((t) => {
+                  const active = theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        playUiChime(soundEnabled, 700);
+                        onChangeTheme(t.id);
+                      }}
+                      className={`flex flex-col items-center gap-1 p-1.5 rounded-xl border cursor-pointer transition-all ${
+                        active ? 'bg-white/20 border-sky-300 scale-105' : 'bg-white/5 border-transparent hover:bg-white/10'
+                      }`}
+                    >
+                      <span
+                        className="w-7 h-7 rounded-full border border-white/40 shadow-inner"
+                        style={{ background: t.swatch }}
+                      />
+                      <span className="text-[9.5px] font-extrabold text-white">{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Quick Preferences */}
+          <div className="grid grid-cols-2 gap-2">
+            {onToggleSound && (
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-bold text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <i className={`fa-solid ${soundEnabled ? 'fa-volume-high text-emerald-300' : 'fa-volume-xmark text-slate-400'}`} />
+                  <span>Sound</span>
+                </span>
+                <span className={`text-[10px] font-black ${soundEnabled ? 'text-emerald-300' : 'text-slate-400'}`}>
+                  {soundEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            )}
+            {onToggleSystemActive && (
+              <button
+                type="button"
+                onClick={onToggleSystemActive}
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-bold text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span className={`w-2.5 h-2.5 rounded-full ${systemActive ? 'bg-emerald-400' : 'bg-slate-400'}`} />
+                  <span>Status</span>
+                </span>
+                <span className={`text-[10px] font-black ${systemActive ? 'text-emerald-300' : 'text-slate-400'}`}>
+                  {systemActive ? 'LIVE' : 'AWAY'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Account & Settings */}
+          {onOpenModal && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  playUiChime(soundEnabled, 640);
+                  onCloseBoard();
+                  onOpenModal('profile');
+                }}
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-500 text-white text-xs font-black cursor-pointer"
+              >
+                <i className="fa-solid fa-user-circle" />
+                <span>My Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playUiChime(soundEnabled, 640);
+                  onCloseBoard();
+                  onOpenModal('settings');
+                }}
+                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-black cursor-pointer"
+              >
+                <i className="fa-solid fa-gear" />
+                <span>Settings</span>
+              </button>
+            </div>
+          )}
+
+          {/* Quick Tools */}
+          {onOpenModal && (
+            <div>
+              <div className="text-[11px] font-black text-sky-300 mb-2 flex items-center gap-1.5">
+                <i className="fa-solid fa-grip" />
+                <span>Quick Tools</span>
+              </div>
               <div className="grid grid-cols-3 gap-1.5">
                 {MENU_QUICK_TOOLS.map((tool) => (
                   <button
@@ -246,35 +378,49 @@ export default function BoardOverlay({
                     onClick={() => {
                       playUiChime(soundEnabled, 640);
                       onCloseBoard();
-                      if (tool.collections) {
-                        onOpenCollections?.();
-                      } else if (tool.modal) {
-                        onOpenModal?.(tool.modal);
-                      }
+                      onOpenModal(tool.modal);
                     }}
                     className="flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold cursor-pointer transition-colors"
                   >
-                    <i className={`fa-solid ${tool.icon} text-sky-300 text-sm`} />
+                    <i className={`fa-solid ${tool.icon} ${tool.color} text-sm`} />
                     <span className="truncate max-w-full">{tool.label}</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
-          <div className="text-[11px] font-bold text-slate-300 mb-1">Organization Board</div>
-          {BOARD_ITEMS.map((item) => (
-            <div
-              key={item.id}
-              className="board-item"
-              onClick={() => {
-                playUiChime(soundEnabled, 620);
-                onSelectBoardItem(item.id);
-              }}
+
+          {/* Collapsible Organization Board (15 Tools) */}
+          <div className="rounded-2xl bg-white/5 border border-white/10 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setBoardExpanded((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-black text-slate-200 hover:bg-white/10 cursor-pointer"
             >
-              <i className={`fa-solid ${item.icon}`} />
-              <span>{item.label}</span>
-            </div>
-          ))}
+              <span className="flex items-center gap-2">
+                <i className="fa-solid fa-list-check text-sky-300" />
+                <span>Organization Board (15 Tools)</span>
+              </span>
+              <i className={`fa-solid ${boardExpanded ? 'fa-chevron-up' : 'fa-chevron-down'} text-[11px]`} />
+            </button>
+            {boardExpanded && (
+              <div className="p-2 pt-0 space-y-1.5">
+                {BOARD_ITEMS.map((item) => (
+                  <div
+                    key={item.id}
+                    className="board-item"
+                    onClick={() => {
+                      playUiChime(soundEnabled, 620);
+                      onSelectBoardItem(item.id);
+                    }}
+                  >
+                    <i className={`fa-solid ${item.icon}`} />
+                    <span>{item.label}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

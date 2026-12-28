@@ -702,6 +702,184 @@ export interface SageCountSnapshot {
   reconciliations: ReconciliationCheckpoint[];
 }
 
+export type CompanyPostCategory = 'update' | 'workspace' | 'file' | 'finance' | 'task' | 'photo' | 'proposal' | 'meeting';
+
+export interface CompanyPostComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorInitials: string;
+  authorColor: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface CompanyPost {
+  id: string;
+  companyId: string;
+  authorId: string;
+  authorName: string;
+  authorInitials: string;
+  authorColor: string;
+  authorRole?: string;
+  title: string;
+  body: string;
+  category: CompanyPostCategory;
+  imageUrl?: string;
+  attachmentLabel?: string;
+  meetingId?: string;
+  meetingProposalId?: string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  approvalNote?: string;
+  approvedByName?: string;
+  likeCount: number;
+  likedByMe: boolean;
+  comments: CompanyPostComment[];
+  createdAt: string;
+}
+
+export interface CompanyPostDraft {
+  title?: string;
+  body?: string;
+  category?: CompanyPostCategory;
+  attachmentLabel?: string;
+  imageUrl?: string;
+  meetingId?: string;
+  meetingProposalId?: string;
+}
+
+export type MeetingRole = 'participant' | 'secretary' | 'chairperson';
+export type MeetingSectionKey = 'agenda' | 'attendance' | 'discussion' | 'proposals' | 'decisions' | 'actions';
+
+export interface MeetingParticipant {
+  id: string;
+  name: string;
+  initials: string;
+  color: string;
+  role: MeetingRole;
+  isTemporaryRole?: boolean;
+  isRealChairperson?: boolean;
+  joinedAt: string;
+  lastSeenAt: number;
+  handRaised?: boolean;
+}
+
+export interface MeetingAgendaItem {
+  id: string;
+  title: string;
+  notes: string;
+  durationMins: number;
+  status: 'upcoming' | 'discussing' | 'done';
+  addedBy: string;
+}
+
+export interface MeetingAttendanceEntry {
+  id: string;
+  name: string;
+  status: 'present' | 'late' | 'absent' | 'excused';
+  note?: string;
+  markedAt: string;
+}
+
+export interface MeetingDiscussionEntry {
+  id: string;
+  speaker: string;
+  text: string;
+  audioDataUrl?: string;
+  photoDataUrl?: string;
+  kind: 'note' | 'voice' | 'photo' | 'transcript';
+  createdAt: string;
+}
+
+export interface MeetingProposal {
+  id: string;
+  topic: string;
+  proposedById: string;
+  proposedByName: string;
+  details: string;
+  keyActions: string;
+  responsiblePerson: string;
+  targetDate: string;
+  attachmentName?: string;
+  audioMemoDataUrl?: string;
+  votes: Record<string, 'agree' | 'disagree' | 'neutral'>;
+  status: 'pending' | 'approved' | 'declined';
+  chairComment?: string;
+  decidedByName?: string;
+  decidedAt?: string;
+  appointedSecretaryId?: string;
+  appointedSecretaryName?: string;
+  createdAt: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  title: string;
+  ownerName: string;
+  dueDate: string;
+  done: boolean;
+  sourceProposalId?: string;
+}
+
+export interface MeetingElection {
+  id: string;
+  targetRole: 'chairperson' | 'secretary';
+  candidateId: string;
+  candidateName: string;
+  startedAt: number;
+  endsAt: number;
+  votes: Record<string, 'yes' | 'no'>;
+  status: 'active' | 'passed' | 'expired';
+}
+
+export interface MeetingSummary {
+  id: string;
+  companyId: string;
+  title: string;
+  meetingCode: string;
+  creatorId: string;
+  creatorName: string;
+  participantCount: number;
+  hasChairperson: boolean;
+  hasSecretary: boolean;
+  chairpersonIsTemporary: boolean;
+  secretaryIsTemporary: boolean;
+  myRole: MeetingRole | null;
+  pendingProposalCount: number;
+  agendaLocked: boolean;
+  createdAt: string;
+}
+
+export interface MeetingRecord {
+  id: string;
+  companyId: string;
+  title: string;
+  meetingCode: string;
+  creatorId: string;
+  creatorName: string;
+  chairpersonId: string | null;
+  chairpersonName: string | null;
+  chairpersonIsTemporary: boolean;
+  realChairpersonNumberSet: boolean;
+  secretaryId: string | null;
+  secretaryName: string | null;
+  secretaryIsTemporary: boolean;
+  chairCodeExpiresAt: number | null;
+  secCodeExpiresAt: number | null;
+  agendaLocked: boolean;
+  participants: MeetingParticipant[];
+  agenda: MeetingAgendaItem[];
+  attendance: MeetingAttendanceEntry[];
+  discussions: MeetingDiscussionEntry[];
+  proposals: MeetingProposal[];
+  actions: MeetingActionItem[];
+  sectionOrder: MeetingSectionKey[];
+  activeElection: MeetingElection | null;
+  logs: { id: string; text: string; createdAt: string }[];
+  myRole: MeetingRole | null;
+  createdAt: string;
+}
+
 export type ActiveModalType =
   | null
   | 'learn'
@@ -726,7 +904,10 @@ export type ActiveModalType =
   | 'guide'
   | 'binance'
   | 'broadcast'
+  | 'posts'
+  | 'meetings'
   | 'notifications'
   | 'profile'
   | 'settings'
-  | 'workspace';
+  | 'workspace'
+  | 'excel';

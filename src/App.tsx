@@ -1,9 +1,7 @@
 import React, {
   Component,
   ErrorInfo,
-  lazy,
   ReactNode,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -54,7 +52,13 @@ import {
   sendBrowserNotification,
 } from './storage';
 import AuthPortal from './components/AuthPortal';
-import BoardOverlay from './components/BoardOverlay';
+import BoardOverlay, { AppThemeId } from './components/BoardOverlay';
+import {
+  clearActiveSecretSession,
+  readActiveSecretSession,
+  saveActiveSecretSession,
+  upsertSavedSecretAccount,
+} from './services/savedSessions';
 import DashboardModals from './components/DashboardModals';
 import VideoCallOverlay from './components/VideoCallOverlay';
 import {
@@ -76,8 +80,6 @@ import {
   UserGuideTileIcon,
   WorkspaceTileIcon,
 } from './components/HomeVisuals';
-
-const CollectionsSpace = lazy(() => import('./components/CollectionsSpace'));
 
 const PRESENCE_DOT_COLORS: Record<PresenceStatus, string> = {
   online: '#10b981',
@@ -125,8 +127,10 @@ class AppErrorBoundary extends Component<
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [secretSessionToken, setSecretSessionToken] = useState<string | null>(null);
+  const [preferAccountsOnAuth, setPreferAccountsOnAuth] = useState(false);
   const [isGuest, setIsGuest] = useState(false);
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [currentMember, setCurrentMember] = useState<MemberProfile | null>(null);
@@ -140,7 +144,6 @@ export default function App() {
     showPresence: true,
     presenceStatus: 'online',
   });
-  const [activeDocId, setActiveDocId] = useState<string>('');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
 
   // Local profile avatar picture from phone gallery
@@ -177,8 +180,6 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [modalHistory, setModalHistory] = useState<{ modal: ActiveModalType; peerId: string | null }[]>([]);
   const [quickChatPeerId, setQuickChatPeerId] = useState<string | null>(null);
-  const [collectionsOpen, setCollectionsOpen] = useState(false);
-  const [widgetTrigger, setWidgetTrigger] = useState<'excel' | 'chart' | 'calendar' | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [outgoingCallTarget, setOutgoingCallTarget] = useState<{
     peer: MemberProfile;
@@ -210,6 +211,31 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const activeModalRef = useRef<ActiveModalType>(null);
   activeModalRef.current = activeModal;
+
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('sage_app_theme_v1') as AppThemeId | null;
+      if (saved && ['light', 'ocean', 'emerald', 'royal', 'dark'].includes(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', appTheme);
+    try {
+      localStorage.setItem('sage_app_theme_v1', appTheme);
+    } catch {
+      // ignore
+    }
+  }, [appTheme]);
+
+  // Hold vibrant launch splash picture briefly on startup for a polished app entry
+  useEffect(() => {
+    const id = window.setTimeout(() => setShowSplash(false), 1150);
+    return () => window.clearTimeout(id);
+  }, []);
 
   useEffect(() => {
     const onQuota = () => setGmpQuotaExceeded(true);
@@ -311,10 +337,6 @@ export default function App() {
       setWorkspace(data.workspace);
       setMyPrefs(data.myPrefs);
       if (orgRefs.length > 0) setAllOrgs(orgRefs);
-      setActiveDocId((prev) => {
-        if (prev && data.workspace.documents.some((d) => d.id === prev)) return prev;
-        return data.workspace.documents[0]?.id || '';
-      });
     } finally {
       setLoadingWorkspace(false);
     }
@@ -337,7 +359,6 @@ export default function App() {
     ]);
     setWorkspace(guestWs);
     setMyPrefs(session.prefs);
-    setActiveDocId(guestWs.documents[0]?.id || '');
     setAuthReady(true);
   }, []);
 
@@ -345,42 +366,104 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
-        // Restore persistent Secret ID / company session cookie automatically until explicit logout
+        // Restore persistent Secret ID / company session automatically until explicit logout
+        const savedActive = readActiveSecretSession();
+        const hydrateSecretSession = (payload: {
+          token: string;
+          secretId: string;
+          companyCode?: string;
+          company: CompanyInfo;
+          member: MemberProfile;
+          members?: MemberProfile[];
+        }) => {
+          clearGuestSession();
+          setIsGuest(false);
+          setPreferAccountsOnAuth(false);
+          setSecretSessionToken(payload.token);
+          setCompany(payload.company);
+          setCurrentMember(payload.member);
+          setMembers(
+            Array.isArray(payload.members) && payload.members.length > 0
+              ? payload.members
+              : [payload.member]
+          );
+          setAllOrgs([
+            {
+              orgId: payload.company.id,
+              orgName: payload.company.name,
+              industry: payload.company.industry,
+              role: payload.member.role,
+              position: payload.member.position,
+            },
+          ]);
+          const toStore = {
+            token: payload.token,
+            secretId: payload.secretId,
+            companyCode: payload.companyCode,
+            org: payload.company,
+            member: payload.member,
+          };
+          saveActiveSecretSession(toStore);
+          upsertSavedSecretAccount(toStore);
+          setAuthReady(true);
+        };
+
         try {
+          const headers: Record<string, string> = { 'X-Requested-With': 'SageConnect' };
+          if (savedActive?.token) {
+            headers.Authorization = `Bearer ${savedActive.token}`;
+          }
           const resp = await fetch('/api/auth/me', {
             method: 'GET',
             credentials: 'include',
-            headers: { 'X-Requested-With': 'SageConnect' },
+            headers,
           });
           if (resp.ok) {
             const data = (await resp.json().catch(() => ({}))) as {
               token?: string;
+              secretId?: string;
+              companyCode?: string;
               company?: CompanyInfo;
               member?: MemberProfile;
               members?: MemberProfile[];
             };
             if (data.token && data.company && data.member) {
-              clearGuestSession();
-              setIsGuest(false);
-              setSecretSessionToken(data.token);
-              setCompany(data.company);
-              setCurrentMember(data.member);
-              setMembers(Array.isArray(data.members) && data.members.length > 0 ? data.members : [data.member]);
-              setAllOrgs([
-                {
-                  orgId: data.company.id,
-                  orgName: data.company.name,
-                  industry: data.company.industry,
-                  role: data.member.role,
-                  position: data.member.position,
-                },
-              ]);
-              setAuthReady(true);
+              hydrateSecretSession({
+                token: data.token,
+                secretId: data.secretId || savedActive?.secretId || data.member.loginId || '',
+                companyCode: data.companyCode ?? savedActive?.companyCode,
+                company: data.company,
+                member: data.member,
+                members: data.members,
+              });
               return;
             }
+          } else if (resp.status === 401) {
+            // Token/cookie genuinely invalid or expired — clear active pointer (keep saved accounts list)
+            clearActiveSecretSession();
+          } else if (savedActive) {
+            // Server temporarily unavailable — stay logged in seamlessly using cached active session
+            hydrateSecretSession({
+              token: savedActive.token,
+              secretId: savedActive.secretId,
+              companyCode: savedActive.companyCode,
+              company: savedActive.org,
+              member: savedActive.member,
+            });
+            return;
           }
         } catch {
-          // Offline or no persistent cookie session; fall through to guest check
+          // Offline — stay logged in seamlessly using cached active session until explicit logout
+          if (savedActive) {
+            hydrateSecretSession({
+              token: savedActive.token,
+              secretId: savedActive.secretId,
+              companyCode: savedActive.companyCode,
+              company: savedActive.org,
+              member: savedActive.member,
+            });
+            return;
+          }
         }
         // Resume existing guest session automatically if one is active in localStorage
         const hasSavedGuest = Boolean(localStorage.getItem(GUEST_SESSION_KEY));
@@ -933,10 +1016,29 @@ export default function App() {
     return [...taskItems, ...eventItems].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 4);
   }, [workspace.tasks, workspace.events]);
 
-  if (!authReady) {
+  if (!authReady || showSplash) {
     return (
-      <div className="min-h-[100dvh] w-full flex items-center justify-center text-white text-sm font-bold">
-        Loading Workspace...
+      <div className="fixed inset-0 z-[9999] bg-[#07152e] flex flex-col items-center justify-center overflow-hidden">
+        <img
+          src="/assets/sage_connect_splash.jpg"
+          alt="Sage Connect"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#051126]/92 via-[#071b3d]/45 to-[#061836]/55" />
+        <div className="relative z-10 flex flex-col items-center text-center px-6 mt-auto mb-16 sm:mb-20 space-y-3">
+          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white drop-shadow-[0_6px_24px_rgba(14,165,233,0.45)]">
+            Sage Connect
+          </h1>
+          <p className="text-xs sm:text-sm font-semibold text-sky-100/90 max-w-[280px] leading-snug">
+            Empowering Leaders · Connecting Visionaries · Building Futures
+          </p>
+          <div className="w-44 h-1.5 rounded-full bg-white/20 overflow-hidden mt-2">
+            <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-sky-400 via-emerald-300 to-amber-300 sage-splash-bar" />
+          </div>
+          <span className="text-[11px] font-bold tracking-wider uppercase text-sky-200/80">
+            Loading your workspace…
+          </span>
+        </div>
       </div>
     );
   }
@@ -946,28 +1048,34 @@ export default function App() {
       <AppErrorBoundary>
         <AuthPortal
           firebaseUser={firebaseUser}
+          preferAccountsView={preferAccountsOnAuth}
           onEnterGuest={(guestName) => enterGuestWorkspace(guestName)}
-          onSecretIdSession={({ token, org, member }) => {
+          onSecretIdSession={(payload) => {
             clearGuestSession();
+            saveActiveSecretSession(payload);
+            upsertSavedSecretAccount(payload);
             setIsGuest(false);
-            setSecretSessionToken(token);
-            setCompany(org);
-            setCurrentMember(member);
-            setMembers([member]);
+            setPreferAccountsOnAuth(false);
+            setSecretSessionToken(payload.token);
+            setCompany(payload.org);
+            setCurrentMember(payload.member);
+            setMembers([payload.member]);
             setAllOrgs([
               {
-                orgId: org.id,
-                orgName: org.name,
-                industry: org.industry,
-                role: member.role,
-                position: member.position,
+                orgId: payload.org.id,
+                orgName: payload.org.name,
+                industry: payload.org.industry,
+                role: payload.member.role,
+                position: payload.member.position,
               },
             ]);
             setWorkspace(emptyWorkspace());
           }}
           onOrgSelected={async ({ org, member, allOrgs: orgList }) => {
             clearGuestSession();
+            clearActiveSecretSession();
             setIsGuest(false);
+            setPreferAccountsOnAuth(false);
             setSecretSessionToken(null);
             setCompany(org);
             setCurrentMember(member);
@@ -1029,31 +1137,7 @@ export default function App() {
       ...w,
       documents: [created, ...w.documents],
     }));
-    setActiveDocId(created.id);
     return created;
-  };
-
-  const openCollections = (
-    docId?: string,
-    trigger: 'excel' | 'chart' | 'calendar' | null = null
-  ) => {
-    playUiChime(myPrefs.soundEnabled, 740);
-    if (docId) {
-      setActiveDocId(docId);
-    } else if (workspace.documents.length === 0) {
-      createDocument(`${company.name} Workspace Doc`);
-    } else if (!activeDocId) {
-      setActiveDocId(workspace.documents[0].id);
-    }
-    setWidgetTrigger(trigger);
-    setCollectionsOpen(true);
-  };
-
-  const updateDocument = (updated: CollectionDocument) => {
-    updateWorkspace((w) => ({
-      ...w,
-      documents: w.documents.map((d) => (d.id === updated.id ? updated : d)),
-    }));
   };
 
   const toggleSystemSwitch = () => {
@@ -1080,8 +1164,22 @@ export default function App() {
       await clearMyLiveLocation(firebaseUser.uid).catch(() => undefined);
       await updateMyPresenceHeartbeat(firebaseUser.uid, company?.id, 'offline').catch(() => undefined);
     }
+    // Keep the saved account in sage_saved_secret_accounts_v2 so the user can tap it to re-enter anytime.
+    // Only clear the active session pointer & cookie so the app shows the Saved Accounts switcher.
+    if (secretSessionToken && company && currentMember && !isGuest) {
+      const active = readActiveSecretSession();
+      upsertSavedSecretAccount({
+        token: secretSessionToken,
+        secretId: active?.secretId || currentMember.loginId || '',
+        companyCode: active?.companyCode,
+        org: company,
+        member: currentMember,
+      });
+    }
+    clearActiveSecretSession();
     clearGuestSession();
     setIsGuest(false);
+    setPreferAccountsOnAuth(true);
     setSecretSessionToken(null);
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -1097,7 +1195,6 @@ export default function App() {
     setActiveModal(null);
     setBoardOpen(false);
     setActiveBoardId(null);
-    setCollectionsOpen(false);
   };
 
   const handleSwitchGoogleAccount = async () => {
@@ -1153,10 +1250,8 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <div className="app-screen">
-        <HomeWaveBackground />
-
         {shareToast && (
-          <div className="absolute top-16 right-4 z-50 bg-slate-900/90 text-white text-[11px] font-bold px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
+          <div className="absolute top-16 right-4 z-50 bg-blue-600 text-white text-[11px] font-bold px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
             {shareToast}
           </div>
         )}
@@ -1201,20 +1296,6 @@ export default function App() {
           </div>
         )}
 
-        {gmpQuotaExceeded && (
-          <div className="relative z-40 mb-1.5 bg-amber-50 border border-amber-300 text-amber-950 px-3 py-2 rounded-xl text-[11px] flex items-center justify-between gap-2 shrink-0">
-            <span className="font-semibold">
-              Maps Preview Limit Reached — refresh shortly or set your own Google Maps API key.
-            </span>
-            <button
-              type="button"
-              onClick={() => setGmpQuotaExceeded(false)}
-              className="font-extrabold text-amber-900 cursor-pointer shrink-0"
-            >
-              ✕
-            </button>
-          </div>
-        )}
         <BoardOverlay
           boardOpen={boardOpen}
           onCloseBoard={() => setBoardOpen(false)}
@@ -1227,8 +1308,12 @@ export default function App() {
           workspace={workspace}
           updateWorkspace={updateWorkspace}
           soundEnabled={myPrefs.soundEnabled}
+          onToggleSound={() => updatePrefs({ soundEnabled: !myPrefs.soundEnabled })}
+          systemActive={myPrefs.systemActive}
+          onToggleSystemActive={toggleSystemSwitch}
+          theme={appTheme}
+          onChangeTheme={setAppTheme}
           onOpenModal={(m) => openModal(m, null)}
-          onOpenCollections={openCollections}
         />
 
         <VideoCallOverlay
@@ -1236,6 +1321,7 @@ export default function App() {
           outgoingTarget={outgoingCallTarget}
           incomingCall={incomingCall}
           soundEnabled={myPrefs.soundEnabled}
+          getToken={getEffectiveToken}
           externalAction={swCallAction}
           onClearExternalAction={() => {
             setSwCallAction(null);
@@ -1289,7 +1375,6 @@ export default function App() {
           workspace={workspace}
           updateWorkspace={updateWorkspace}
           onRefreshWorkspace={handleRefreshWorkspace}
-          onOpenCollections={openCollections}
           onCreateDoc={createDocument}
           onSignOut={() => void signOut()}
           prefs={myPrefs}
@@ -1322,8 +1407,8 @@ export default function App() {
           onRequestPhoneLocation={requestPhoneLocation}
         />
 
-        {/* Top Utility Header Row matching reference design */}
-        <header className="relative z-20 flex items-center justify-between gap-3 shrink-0 pt-1">
+        {/* Top Utility Header Row */}
+        <header className="relative z-20 flex items-center justify-between gap-3 shrink-0 pt-0.5">
           <button
             type="button"
             className="sage-top-icon-btn"
@@ -1334,10 +1419,10 @@ export default function App() {
               setBoardOpen((o) => !o);
             }}
           >
-            <MenuGradientIcon />
+            <i className="fa-solid fa-bars text-base text-blue-700" />
           </button>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               className="sage-top-icon-btn relative"
@@ -1345,11 +1430,11 @@ export default function App() {
               title="Notifications"
               onClick={() => openModal('notifications')}
             >
-              <MailGradientIcon />
+              <i className="fa-regular fa-bell text-base text-blue-700" />
               {unreadNotifCount > 0 && (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 border-2 border-white shadow-sm"
+                  className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white"
                 />
               )}
             </button>
@@ -1361,7 +1446,7 @@ export default function App() {
               title="Share App"
               onClick={() => void handleShareApp()}
             >
-              <ShareGradientIcon />
+              <i className="fa-solid fa-share-nodes text-[15px] text-emerald-600" />
             </button>
 
             <button
@@ -1371,7 +1456,7 @@ export default function App() {
               title="Settings"
               onClick={() => openModal('settings')}
             >
-              <GearGradientIcon />
+              <i className="fa-solid fa-gear text-[15px] text-violet-600" />
             </button>
 
             <button
@@ -1379,13 +1464,13 @@ export default function App() {
               onClick={() => openModal('profile')}
               aria-label="Open My Profile"
               title={currentMember.fullName}
-              className="relative w-[clamp(38px,5.4dvh,44px)] h-[clamp(38px,5.4dvh,44px)] rounded-full text-white text-sm font-extrabold flex items-center justify-center cursor-pointer border-[2.5px] border-white shrink-0 overflow-hidden shadow-[0_0_0_2px_rgba(45,196,196,0.35),0_8px_20px_rgba(30,58,138,0.12)] active:scale-95 transition-transform"
-              style={{ background: currentMember.color || '#2563eb' }}
+              className="relative w-[clamp(38px,5.0dvh,42px)] h-[clamp(38px,5.0dvh,42px)] rounded-full text-white text-[13px] font-black flex items-center justify-center cursor-pointer border-2 border-white shrink-0 overflow-hidden shadow-[0_0_0_2px_#3b82f6,0_8px_18px_rgba(37,99,235,0.28)] active:scale-95 transition-transform bg-gradient-to-br from-blue-600 to-indigo-700"
             >
               {localPhotoUrl ? (
                 <img
                   src={localPhotoUrl}
                   alt={currentMember.fullName}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -1395,23 +1480,23 @@ export default function App() {
           </div>
         </header>
 
-        {/* WhatsApp-style Phone Notifications prompt banner (shows once permission is unset) */}
+        {/* WhatsApp-style Phone Notifications prompt banner */}
         {notifPermission === 'default' && !notifBannerDismissed && !activeModal && (
-          <div className="relative z-20 mt-1.5 rounded-2xl bg-gradient-to-r from-[#0f2957] to-[#0b5263] border border-sky-300/35 px-3 py-2 flex items-center justify-between gap-2.5 text-white shadow-lg shrink-0">
+          <div className="relative z-20 mt-1.5 rounded-2xl bg-gradient-to-r from-blue-700 via-indigo-700 to-violet-700 px-3 py-2 flex items-center justify-between gap-2.5 text-white shadow-lg shadow-blue-600/20 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <span className="w-8 h-8 rounded-xl bg-emerald-400/20 text-emerald-300 flex items-center justify-center shrink-0">
+              <span className="w-8 h-8 rounded-xl bg-white/20 text-amber-200 flex items-center justify-center shrink-0">
                 <i className="fa-solid fa-bell text-xs" />
               </span>
               <div className="min-w-0 leading-tight">
                 <div className="text-[11px] font-extrabold truncate">Turn on Phone Notifications</div>
-                <div className="text-[10px] text-sky-200/90 truncate">Get message &amp; call alerts like WhatsApp</div>
+                <div className="text-[10px] text-sky-100 truncate">Get message &amp; call alerts like WhatsApp</div>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => void handleEnableBrowserNotifs()}
-                className="px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[10.5px] font-extrabold cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-amber-300 hover:bg-amber-200 text-slate-950 text-[10.5px] font-black cursor-pointer"
               >
                 Allow
               </button>
@@ -1419,7 +1504,7 @@ export default function App() {
                 type="button"
                 aria-label="Dismiss notification prompt"
                 onClick={() => setNotifBannerDismissed(true)}
-                className="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] flex items-center justify-center cursor-pointer"
+                className="w-6 h-6 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] flex items-center justify-center cursor-pointer"
               >
                 <i className="fa-solid fa-xmark" />
               </button>
@@ -1427,231 +1512,239 @@ export default function App() {
           </div>
         )}
 
-        {/* Responsive Phone (polished sleek grid + real-data cards + large dock) + PC (2-column workspace) */}
+        {/* Bright Vibrant Home Layout */}
         <div className="relative z-10 desktop-workspace-grid flex-1 min-h-0 flex flex-col">
-          <div className="flex flex-col flex-1 min-h-0 min-w-0 justify-between gap-2">
-          <div className="home-main-stack">
-            {/* Hero Brand Lockup */}
-            <div className="flex flex-col items-center justify-center text-center shrink-0">
-              <div className="flex items-center justify-center gap-2">
-                <SageCircuitMark size={36} />
-                <h1 className="sage-wordmark">Sage Connect</h1>
+          <div className="flex flex-col flex-1 min-h-0 min-w-0 justify-between">
+            <div className="home-main-stack">
+              {/* Hero Brand Lockup */}
+              <div className="flex flex-col items-center justify-center text-center shrink-0 pt-0.5">
+                <div className="flex items-center justify-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 via-cyan-500 to-emerald-500 flex items-center justify-center shadow-[0_6px_16px_rgba(37,99,235,0.28)]">
+                    <span className="text-white font-black text-lg leading-none">S</span>
+                  </div>
+                  <h1 className="sage-wordmark">Sage Connect</h1>
+                </div>
+
+                <p className="mt-1 text-[clamp(11px,1.5dvh,12.5px)] font-semibold text-slate-600 leading-snug max-w-[300px]">
+                  Empowering Leaders · Connecting Visionaries · Building Futures
+                </p>
+
+                <div className="mt-1.5 sage-stats-strip">
+                  <span>
+                    {members.length} Active {members.length === 1 ? 'Leader' : 'Leaders'}
+                  </span>
+                  <span aria-hidden="true" className="text-blue-400">·</span>
+                  <span>
+                    {Math.max(1, allOrgs.length)} Live {allOrgs.length === 1 ? 'Workspace' : 'Workspaces'}
+                  </span>
+                </div>
               </div>
 
-              <p className="mt-1 text-[clamp(10.5px,1.55dvh,12.5px)] font-semibold text-[#165b86] leading-tight max-w-[320px] text-balance">
-                Empowering Leaders · Connecting Visionaries · Building Futures.
-              </p>
-
-              <div className="mt-1.5 sage-stats-strip">
-                <span>
-                  {members.length} Active {members.length === 1 ? 'Leader' : 'Leaders'}
-                </span>
-                <span aria-hidden="true" className="text-sky-400">
-                  ·
-                </span>
-                <span>
-                  {Math.max(1, allOrgs.length)} Live {allOrgs.length === 1 ? 'Workspace' : 'Workspaces'}
-                </span>
-              </div>
-            </div>
-
-            {/* Middle Content: Sleek 2 x 3 Tiles + Real Quick Tools + Live Snapshot */}
-            <div className="flex flex-col justify-start gap-[clamp(6px,1.3dvh,12px)] shrink-0">
-              <div className="grid grid-cols-3 gap-[clamp(6px,1.8vw,10px)]">
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #0b97f8 0%, #0a58cc 55%, #073ba3 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(10, 88, 204, 0.45)',
-                  }}
-                  onClick={() => openModal('sage')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <SageAiTileIcon size={46} />
-                  </div>
-                  <span className="sage-tile-label">Sage AI</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #fdc14d 0%, #ff8b56 56%, #f8675c 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(248, 103, 92, 0.44)',
-                  }}
-                  onClick={() => openModal('tasks')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <TasksTileIcon size={44} />
-                  </div>
-                  <span className="sage-tile-label">Tasks</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #17c8f4 0%, #10b8b0 55%, #0bc489 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(16, 184, 176, 0.44)',
-                  }}
-                  onClick={() => openModal('workspace')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <WorkspaceTileIcon size={46} />
-                  </div>
-                  <span className="sage-tile-label">Workspace</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #5d8af8 0%, #6f5be8 55%, #7e4bdf 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(111, 91, 232, 0.44)',
-                  }}
-                  onClick={() => openModal('guide')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <UserGuideTileIcon size={44} />
-                  </div>
-                  <span className="sage-tile-label">User Guide</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #fae24b 0%, #f4ba2b 56%, #e59d19 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(229, 157, 25, 0.44)',
-                  }}
-                  onClick={() => openModal('binance')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <BinanceTileIcon size={46} />
-                  </div>
-                  <span className="sage-tile-label">Finance</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="sage-tile"
-                  style={{
-                    background: 'linear-gradient(160deg, #c461e2 0%, #eb5e9b 56%, #fb6d6d 100%)',
-                    boxShadow: '0 10px 20px -7px rgba(235, 94, 155, 0.44)',
-                  }}
-                  onClick={() => openModal('groups')}
-                >
-                  <div className="flex-1 flex items-center justify-center relative z-[1]">
-                    <NetworkTileIcon size={46} />
-                  </div>
-                  <span className="sage-tile-label">Network</span>
-                </button>
-              </div>
-
-              {/* Quick Tools Strip — 100% real modules */}
-              <div className="grid grid-cols-4 gap-2">
-                {([
-                  {
-                    label: 'Sage Count',
-                    icon: 'fa-chart-line',
-                    bg: 'bg-emerald-50 text-emerald-600 border-emerald-100',
-                    action: () => openModal('sagecount'),
-                  },
-                  {
-                    label: 'Calls',
-                    icon: 'fa-phone-volume',
-                    bg: 'bg-sky-50 text-sky-600 border-sky-100',
-                    action: () => openModal('calls'),
-                  },
-                  {
-                    label: 'Maps',
-                    icon: 'fa-location-dot',
-                    bg: 'bg-indigo-50 text-indigo-600 border-indigo-100',
-                    action: () => openModal('maps'),
-                  },
-                  {
-                    label: 'Calendar',
-                    icon: 'fa-calendar-days',
-                    bg: 'bg-amber-50 text-amber-600 border-amber-100',
-                    action: () => openModal('calendar'),
-                  },
-                ] as const).map((tool) => (
+              {/* Section 1: 2x2 Vivid Hero Cards (Full clear names, zero truncation!) */}
+              <div className="flex flex-col gap-[clamp(8px,1.2dvh,11px)] shrink-0">
+                <div className="grid grid-cols-2 gap-[clamp(8px,2.2vw,11px)]">
                   <button
-                    key={tool.label}
                     type="button"
-                    onClick={tool.action}
-                    className="min-w-0 flex flex-col items-center gap-1 py-[clamp(5px,1dvh,9px)] px-1 rounded-2xl bg-white/90 hover:bg-white border border-white shadow-[0_6px_18px_rgba(30,58,138,0.06)] active:scale-95 transition-transform cursor-pointer"
+                    onClick={() => openModal('sage')}
+                    className="sage-hero-tile bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 shadow-[0_10px_22px_-6px_rgba(99,102,241,0.52)]"
                   >
-                    <span className={`w-[clamp(28px,4.2dvh,36px)] h-[clamp(28px,4.2dvh,36px)] rounded-xl border flex items-center justify-center text-[clamp(12px,1.7dvh,14px)] shrink-0 ${tool.bg}`}>
-                      <i className={`fa-solid ${tool.icon}`} />
+                    <span className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm text-white flex items-center justify-center shadow-inner">
+                      <i className="fa-solid fa-wand-magic-sparkles text-lg" />
                     </span>
-                    <span className="max-w-full truncate text-[clamp(9.5px,1.3dvh,10.5px)] font-bold text-slate-700 leading-tight text-center">
-                      {tool.label}
-                    </span>
+                    <div>
+                      <div className="text-[14px] font-black text-white leading-tight">Sage AI</div>
+                      <div className="text-[10.5px] font-semibold text-indigo-100 leading-tight mt-0.5">
+                        Ask, create &amp; plan
+                      </div>
+                    </div>
                   </button>
-                ))}
-              </div>
 
-              {/* Compact Live Workspace Snapshot — real counts only */}
-              <div className="bg-white/90 backdrop-blur-md border border-white rounded-2xl px-3 py-[clamp(6px,1.1dvh,10px)] shadow-[0_8px_24px_rgba(30,58,138,0.07)]">
-                <div className="flex items-center justify-between mb-[clamp(3px,0.6dvh,8px)]">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        myPrefs.systemActive ? 'bg-emerald-500' : 'bg-slate-400'
-                      }`}
-                    />
-                    <span className="text-[11px] font-extrabold text-slate-800 truncate">
-                      {company.name}
-                    </span>
-                  </div>
                   <button
                     type="button"
-                    onClick={() => openModal('messages')}
-                    className="text-[10.5px] font-bold text-teal-600 hover:text-teal-700 cursor-pointer shrink-0"
+                    onClick={() => openModal('workspace')}
+                    className="sage-hero-tile bg-gradient-to-br from-emerald-500 via-teal-500 to-cyan-600 shadow-[0_10px_22px_-6px_rgba(16,185,129,0.5)]"
                   >
-                    Open Chats →
+                    <span className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm text-white flex items-center justify-center shadow-inner">
+                      <i className="fa-solid fa-layer-group text-lg" />
+                    </span>
+                    <div>
+                      <div className="text-[14px] font-black text-white leading-tight">Workspace</div>
+                      <div className="text-[10.5px] font-semibold text-emerald-50 leading-tight mt-0.5">
+                        Slides, wheel &amp; live draw
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openModal('meetings')}
+                    className="sage-hero-tile bg-gradient-to-br from-blue-600 via-sky-500 to-cyan-500 shadow-[0_10px_22px_-6px_rgba(14,165,233,0.48)]"
+                  >
+                    <span className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm text-white flex items-center justify-center shadow-inner">
+                      <i className="fa-solid fa-users-rectangle text-lg" />
+                    </span>
+                    <div>
+                      <div className="text-[14px] font-black text-white leading-tight">Meetings</div>
+                      <div className="text-[10.5px] font-semibold text-sky-50 leading-tight mt-0.5">
+                        Agenda, votes &amp; roles
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openModal('binance')}
+                    className="sage-hero-tile bg-gradient-to-br from-amber-500 via-orange-500 to-yellow-500 shadow-[0_10px_22px_-6px_rgba(245,158,11,0.5)]"
+                  >
+                    <span className="w-10 h-10 rounded-xl bg-white/25 backdrop-blur-sm text-white flex items-center justify-center shadow-inner">
+                      <i className="fa-solid fa-sack-dollar text-lg" />
+                    </span>
+                    <div>
+                      <div className="text-[13px] font-black text-white leading-tight">
+                        My Money &amp; Finance
+                      </div>
+                      <div className="text-[10px] font-semibold text-amber-50 leading-tight mt-0.5">
+                        Income, spend &amp; wealth
+                      </div>
+                    </div>
                   </button>
                 </div>
-                <div className="grid grid-cols-3 divide-x divide-slate-200/70">
+
+                {/* Section 2: 2x2 Vibrant Horizontal Cards (Full "Posts" word clearly visible!) */}
+                <div className="grid grid-cols-2 gap-[clamp(8px,2.2vw,11px)]">
                   <button
                     type="button"
                     onClick={() => openModal('tasks')}
-                    className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-slate-50/70 rounded-l-lg"
+                    className="h-[clamp(52px,7.2dvh,60px)] rounded-2xl bg-gradient-to-r from-orange-50 to-amber-50 hover:from-orange-100 hover:to-amber-100 border border-orange-200 px-3 flex items-center justify-between gap-2 shadow-[0_6px_16px_rgba(234,88,12,0.08)] active:scale-[0.97] transition-transform cursor-pointer"
                   >
-                    <span className="text-base font-extrabold text-slate-900 tabular-nums leading-tight">
-                      {workspace.tasks.filter((t) => !t.done).length}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0">
+                        <i className="fa-solid fa-clipboard-check text-xs" />
+                      </span>
+                      <span className="text-[13px] font-black text-slate-900">Tasks</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-800 text-[10px] font-black tabular-nums shrink-0 whitespace-nowrap">
+                      {workspace.tasks.filter((t) => !t.done).length} Pending
                     </span>
-                    <span className="text-[10px] font-semibold text-slate-500">Open Tasks</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openModal('posts')}
+                    className="h-[clamp(52px,7.2dvh,60px)] rounded-2xl bg-gradient-to-r from-rose-50 to-pink-50 hover:from-rose-100 hover:to-pink-100 border border-rose-200 px-3 flex items-center gap-2.5 shadow-[0_6px_16px_rgba(225,29,72,0.08)] active:scale-[0.97] transition-transform cursor-pointer"
+                  >
+                    <span className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0">
+                      <i className="fa-solid fa-newspaper text-xs" />
+                    </span>
+                    <div className="text-left min-w-0">
+                      <div className="text-[13px] font-black text-slate-900 leading-tight">Posts</div>
+                      <div className="text-[9.5px] font-bold text-rose-700 leading-tight">Company feed</div>
+                    </div>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => openModal('groups')}
-                    className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-slate-50/70"
+                    className="h-[clamp(52px,7.2dvh,60px)] rounded-2xl bg-gradient-to-r from-cyan-50 to-sky-50 hover:from-cyan-100 hover:to-sky-100 border border-cyan-200 px-3 flex items-center gap-2.5 shadow-[0_6px_16px_rgba(8,145,178,0.08)] active:scale-[0.97] transition-transform cursor-pointer"
                   >
-                    <span className="text-base font-extrabold text-slate-900 tabular-nums leading-tight">
-                      {workspace.groups.length}
+                    <span className="w-8 h-8 rounded-xl bg-cyan-600 text-white flex items-center justify-center shrink-0">
+                      <i className="fa-solid fa-circle-nodes text-xs" />
                     </span>
-                    <span className="text-[10px] font-semibold text-slate-500">Groups</span>
+                    <span className="text-[13px] font-black text-slate-900">Network</span>
                   </button>
+
                   <button
                     type="button"
-                    onClick={() => openModal('files')}
-                    className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-slate-50/70 rounded-r-lg"
+                    onClick={() => openModal('guide')}
+                    className="h-[clamp(52px,7.2dvh,60px)] rounded-2xl bg-gradient-to-r from-violet-50 to-purple-50 hover:from-violet-100 hover:to-purple-100 border border-violet-200 px-3 flex items-center gap-2.5 shadow-[0_6px_16px_rgba(124,58,237,0.08)] active:scale-[0.97] transition-transform cursor-pointer"
                   >
-                    <span className="text-base font-extrabold text-slate-900 tabular-nums leading-tight">
-                      {workspace.documents.length}
+                    <span className="w-8 h-8 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0">
+                      <i className="fa-solid fa-book-open text-xs" />
                     </span>
-                    <span className="text-[10px] font-semibold text-slate-500">Files</span>
+                    <span className="text-[13px] font-black text-slate-900">User Guide</span>
                   </button>
+                </div>
+
+                {/* Section 3: 3 Balanced Quick Pills (Maps removed!) */}
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { label: 'Sage Count', icon: 'fa-chart-line', action: () => openModal('sagecount'), style: 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100' },
+                    { label: 'Calls', icon: 'fa-phone', action: () => openModal('calls'), style: 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100' },
+                    { label: 'Calendar', icon: 'fa-calendar-days', action: () => openModal('calendar'), style: 'bg-indigo-50 border-indigo-200 text-indigo-800 hover:bg-indigo-100' },
+                  ] as const).map((tool) => (
+                    <button
+                      key={tool.label}
+                      type="button"
+                      onClick={tool.action}
+                      className={`h-[clamp(36px,4.8dvh,42px)] px-2 rounded-full border shadow-sm flex items-center justify-center gap-1.5 min-w-0 active:scale-95 transition-transform cursor-pointer ${tool.style}`}
+                    >
+                      <i className={`fa-solid ${tool.icon} text-[11px] shrink-0`} />
+                      <span className="text-[11px] font-extrabold whitespace-nowrap">
+                        {tool.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Section 4: Live Company Snapshot Card */}
+                <div className="bg-white/95 border border-blue-100 rounded-2xl px-3.5 py-[clamp(8px,1.3dvh,12px)] shadow-[0_8px_22px_rgba(37,99,235,0.07)]">
+                  <div className="flex items-center justify-between gap-2 mb-[clamp(5px,0.9dvh,8px)]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          myPrefs.systemActive ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]' : 'bg-slate-400'
+                        }`}
+                      />
+                      <span className="text-[12.5px] font-black text-slate-900 truncate">
+                        {company.name}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openModal('messages')}
+                      className="text-[11.5px] font-extrabold text-blue-600 hover:text-blue-700 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      Open Chats →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 divide-x divide-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => openModal('tasks')}
+                      className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-orange-50/70 rounded-l-lg"
+                    >
+                      <span className="text-[17px] font-black text-orange-600 tabular-nums leading-tight">
+                        {workspace.tasks.filter((t) => !t.done).length}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-500">Open Tasks</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openModal('groups')}
+                      className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-cyan-50/70"
+                    >
+                      <span className="text-[17px] font-black text-cyan-600 tabular-nums leading-tight">
+                        {workspace.groups.length}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-500">Groups</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openModal('files')}
+                      className="flex flex-col items-center py-0.5 cursor-pointer hover:bg-emerald-50/70 rounded-r-lg"
+                    >
+                      <span className="text-[17px] font-black text-emerald-600 tabular-nums leading-tight">
+                        {workspace.documents.length}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-500">Files</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* Bottom Floating Navigation Dock — Pinned at bottom, Home first on bottom-left */}
-          <nav className="sage-dock" aria-label="Primary navigation">
+            {/* Bottom Navigation Bar (5 clear items) */}
+            <nav className="sage-dock" aria-label="Primary navigation">
               <button
                 type="button"
                 className="sage-dock-btn active"
@@ -1661,18 +1754,17 @@ export default function App() {
                   setBoardOpen(false);
                 }}
               >
-                <DockHomeIcon size={31} />
+                <i className="fa-solid fa-house text-[19px]" />
                 <span>Home</span>
-                <span className="sage-dock-indicator" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 className="sage-dock-btn"
-                onClick={() => openModal('broadcast')}
+                onClick={() => openModal('posts')}
               >
-                <DockBroadcastIcon size={31} />
-                <span>Broadcast</span>
+                <i className="fa-regular fa-newspaper text-[19px] text-rose-500" />
+                <span>Posts</span>
               </button>
 
               <button
@@ -1680,16 +1772,16 @@ export default function App() {
                 className="sage-dock-btn"
                 onClick={() => openModal('files')}
               >
-                <DockFilesIcon size={31} />
+                <i className="fa-regular fa-folder text-[19px] text-emerald-600" />
                 <span>My Files</span>
               </button>
 
               <button
                 type="button"
                 className="sage-dock-btn"
-                onClick={() => openCollections(undefined, 'excel')}
+                onClick={() => openModal('excel')}
               >
-                <DockExcelIcon size={31} />
+                <i className="fa-solid fa-table-cells text-[19px] text-sky-600" />
                 <span>Excel</span>
               </button>
 
@@ -1699,11 +1791,11 @@ export default function App() {
                 onClick={() => openModal('messages')}
               >
                 <div className="relative">
-                  <DockMessageIcon size={31} />
+                  <i className="fa-regular fa-comment text-[19px] text-indigo-600" />
                   {unreadNotifCount > 0 && (
                     <span
                       aria-hidden="true"
-                      className="absolute -top-0.5 -right-1 w-3 h-3 rounded-full bg-rose-500 border-2 border-white"
+                      className="absolute -top-0.5 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 border-2 border-white"
                     />
                   )}
                 </div>
@@ -1902,29 +1994,6 @@ export default function App() {
           </div>
         </div>
       </div>
-
-      {collectionsOpen && (
-        <Suspense
-          fallback={
-            <div className="collections-space active justify-center items-center text-white text-sm font-bold">
-              Loading Collections Workspace...
-            </div>
-          }
-        >
-          <CollectionsSpace
-            isOpen={collectionsOpen}
-            onClose={() => setCollectionsOpen(false)}
-            documents={workspace.documents}
-            activeDocId={activeDocId}
-            onSelectDoc={setActiveDocId}
-            onUpdateDoc={updateDocument}
-            onCreateDoc={createDocument}
-            soundEnabled={myPrefs.soundEnabled}
-            initialWidgetTrigger={widgetTrigger}
-            onClearWidgetTrigger={() => setWidgetTrigger(null)}
-          />
-        </Suspense>
-      )}
     </AppErrorBoundary>
   );
 }

@@ -432,17 +432,15 @@ export default function WorkspaceSetupScreen({
           >
             <span>
               {busy
-                ? 'Sending Invite…'
-                : mode === 'versus'
-                ? 'INVITE OPPONENT & ENTER'
-                : 'ENTER WORKSPACE'}
+                ? 'Creating Workspace…'
+                : 'CREATE WORKSPACE'}
             </span>
-            <i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : mode === 'versus' ? 'fa-paper-plane' : 'fa-arrow-right'}`} />
+            <i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : mode === 'versus' ? 'fa-paper-plane' : 'fa-plus'}`} />
           </button>
           <p className="text-center text-[10.5px] text-slate-400">
             {mode === 'versus'
-              ? 'Sends a live invite notification to your opponent & opens your split-screen room'
-              : 'Invite code & live voice room setup will be generated upon entering'}
+              ? 'Creates the workspace and notifies your @opponent to accept & join'
+              : 'Invite code & live voice room setup will be generated upon creating'}
           </p>
         </div>
 

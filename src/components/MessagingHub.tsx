@@ -79,6 +79,7 @@ interface MessagingHubProps {
   onLikeStory?: (storyId: string) => void;
   onMarkAllRead?: () => void;
   onSwitchOrg?: (orgId: string) => Promise<void>;
+  getToken?: () => Promise<string | null>;
 }
 
 const PRESENCE_DOT: Record<PresenceStatus, string> = {
@@ -125,6 +126,7 @@ export default function MessagingHub({
   onLikeStory,
   onMarkAllRead,
   onSwitchOrg,
+  getToken,
 }: MessagingHubProps) {
   const [viewMode, setViewMode] = useState<'home' | 'thread'>(() =>
     initialPeerId || initialGroupId ? 'thread' : 'home'
@@ -155,6 +157,10 @@ export default function MessagingHub({
   const [contactMatches, setContactMatches] = useState<MatchedContactResult[]>([]);
   const [matchingContactsBusy, setMatchingContactsBusy] = useState(false);
   const [contactSearch, setContactSearch] = useState('');
+  const [callUsernameInput, setCallUsernameInput] = useState('');
+  const [callUsernameBusy, setCallUsernameBusy] = useState(false);
+  const [callUsernameResults, setCallUsernameResults] = useState<MemberProfile[]>([]);
+  const [callUsernameMsg, setCallUsernameMsg] = useState<string | null>(null);
   const [showAddContactForm, setShowAddContactForm] = useState(false);
   const [newCtName, setNewCtName] = useState('');
   const [newCtPhone, setNewCtPhone] = useState('');
@@ -447,6 +453,85 @@ export default function MessagingHub({
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [combinedDmMessages.length, liveGroupPosts.length, channelType]);
 
+  const searchUsersByUsername = async (rawQuery: string): Promise<MemberProfile[]> => {
+    const clean = rawQuery.trim().replace(/^@+/, '').toLowerCase();
+    if (!clean) return [];
+    const results: MemberProfile[] = [];
+    const seen = new Set<string>();
+    for (const p of knownPeople) {
+      if (p.id === currentMember.id) continue;
+      if (
+        (p.username && p.username.toLowerCase().includes(clean)) ||
+        p.fullName.toLowerCase().includes(clean) ||
+        p.loginId.toLowerCase() === clean
+      ) {
+        seen.add(p.id);
+        results.push(p);
+      }
+    }
+    try {
+      const token = getToken ? await getToken().catch(() => null) : null;
+      const resp = await fetch(`/api/usernames/search?q=${encodeURIComponent(clean)}`, {
+        method: 'GET',
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          users?: { userId: string; username: string; displayName: string; initials: string; color: string }[];
+        };
+        for (const u of data.users || []) {
+          if (u.userId === currentMember.id || seen.has(u.userId)) continue;
+          seen.add(u.userId);
+          results.push({
+            id: u.userId,
+            companyId: '',
+            fullName: u.displayName,
+            username: u.username,
+            loginId: `@${u.username}`,
+            role: 'Member',
+            position: 'Sage Connect User',
+            initials: u.initials || u.displayName.slice(0, 2).toUpperCase(),
+            color: u.color || '#2563eb',
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Fall back to local + Firestore lookup
+    }
+    return results;
+  };
+
+  const handleSearchCallUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = callUsernameInput.trim();
+    if (!q) return;
+    setCallUsernameBusy(true);
+    setCallUsernameMsg(null);
+    try {
+      const found = await searchUsersByUsername(q);
+      if (found.length > 0) {
+        setCallUsernameResults(found);
+        setGlobalPeople((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          return [...found.filter((x) => !ids.has(x.id)), ...prev];
+        });
+      } else {
+        const fsUser = await lookupUserByIdentifier(q.replace(/^@+/, ''));
+        if (fsUser && fsUser.id !== currentMember.id) {
+          setCallUsernameResults([fsUser]);
+          setGlobalPeople((prev) => (prev.some((x) => x.id === fsUser.id) ? prev : [fsUser, ...prev]));
+        } else {
+          setCallUsernameResults([]);
+          setCallUsernameMsg(`No user found matching "@${q.replace(/^@+/, '')}". Check the exact username and try again.`);
+        }
+      }
+    } finally {
+      setCallUsernameBusy(false);
+    }
+  };
+
   const handleFindPerson = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = lookupInput.trim();
@@ -454,19 +539,17 @@ export default function MessagingHub({
     setLookupBusy(true);
     setDmError(null);
     try {
-      const localMatch = knownPeople.find(
-        (p) =>
-          p.fullName.toLowerCase().includes(q.toLowerCase()) ||
-          p.loginId.toLowerCase() === q.toLowerCase()
-      );
-      if (localMatch) {
+      const matches = await searchUsersByUsername(q);
+      if (matches.length > 0) {
+        const picked = matches[0];
+        setGlobalPeople((prev) => (prev.some((x) => x.id === picked.id) ? prev : [picked, ...prev]));
         setChannelType('dm');
-        setSelectedPeerId(localMatch.id);
+        setSelectedPeerId(picked.id);
         setLookupInput('');
-        setStatusFeedback(`Opened private chat with ${localMatch.fullName}.`);
+        setStatusFeedback(`Opened private chat with ${picked.fullName}${picked.username ? ` (@${picked.username})` : ''}.`);
         return;
       }
-      const found = await lookupUserByIdentifier(q);
+      const found = await lookupUserByIdentifier(q.replace(/^@+/, ''));
       if (found && found.id !== currentMember.id) {
         setGlobalPeople((prev) => (prev.some((x) => x.id === found.id) ? prev : [found, ...prev]));
         setChannelType('dm');
@@ -474,7 +557,7 @@ export default function MessagingHub({
         setLookupInput('');
         setStatusFeedback(`Found ${found.fullName}! You can message or call now.`);
       } else {
-        setDmError('No user matched that email or phone number yet. Ask them to sign in once, or invite via Contacts.');
+        setDmError('No user matched that @username, email, or phone number yet.');
       }
     } finally {
       setLookupBusy(false);
@@ -1462,6 +1545,81 @@ export default function MessagingHub({
       {/* CALL HISTORY VIEW */}
       {channelType === 'calls' && (
         <div className="space-y-2.5">
+          {/* Quick Call by @username */}
+          <form
+            onSubmit={(e) => void handleSearchCallUsername(e)}
+            className="bg-gradient-to-br from-slate-900 to-indigo-950 text-white rounded-2xl p-3.5 space-y-2 shadow-sm"
+          >
+            <div className="text-xs font-black flex items-center gap-1.5">
+              <i className="fa-solid fa-at text-sky-400" />
+              <span>Call Someone by Username</span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={callUsernameInput}
+                onChange={(e) => setCallUsernameInput(e.target.value)}
+                placeholder="Enter @username (e.g. alex_ceo)"
+                className="flex-1 min-w-0 rounded-xl bg-white/10 border border-white/20 px-3 py-2 text-xs font-semibold text-white placeholder:text-slate-300 outline-none focus:border-sky-400"
+              />
+              <button
+                type="submit"
+                disabled={callUsernameBusy}
+                className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {callUsernameBusy ? '…' : 'Find'}
+              </button>
+            </div>
+            {callUsernameMsg && (
+              <div className="text-[11px] text-amber-300 font-semibold">{callUsernameMsg}</div>
+            )}
+            {callUsernameResults.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {callUsernameResults.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white/10 border border-white/15 px-2.5 py-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-black text-white shrink-0"
+                        style={{ backgroundColor: p.color || '#2563eb' }}
+                      >
+                        {p.initials}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold truncate">{p.fullName}</div>
+                        <div className="text-[10px] text-sky-300 font-bold truncate">
+                          {p.username ? `@${p.username}` : p.loginId}
+                        </div>
+                      </div>
+                    </div>
+                    {onStartCall && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onStartCall(p, 'audio')}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10.5px] font-black cursor-pointer flex items-center gap-1"
+                        >
+                          <i className="fa-solid fa-phone" />
+                          <span>Voice</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onStartCall(p, 'video')}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10.5px] font-black cursor-pointer flex items-center gap-1"
+                        >
+                          <i className="fa-solid fa-video" />
+                          <span>Video</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </form>
+
           <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2010,7 +2168,7 @@ export default function MessagingHub({
                                 <div className="min-w-0">
                                   <div className="text-xs font-extrabold text-slate-900 truncate">{p.fullName}</div>
                                   <div className="text-[10px] text-slate-500 truncate">
-                                    {p.presence || 'online'} · {p.position}
+                                    {p.username ? `@${p.username} · ` : ''}{p.presence || 'online'} · {p.position}
                                   </div>
                                 </div>
                               </div>

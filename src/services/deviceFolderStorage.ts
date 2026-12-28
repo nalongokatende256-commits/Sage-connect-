@@ -188,7 +188,7 @@ export async function getConnectedFolderInfo(): Promise<SageFolderStatus> {
       supported: true,
       connected: false,
       needsPermission: false,
-      folderName: SAGE_FOLDER_NAME,
+      folderName: meta.folderName || SAGE_FOLDER_NAME,
       autoSync: meta.autoSync,
       lastSavedAt: meta.lastSavedAt,
       totalSavedCount: meta.totalSavedCount,
@@ -202,7 +202,7 @@ export async function getConnectedFolderInfo(): Promise<SageFolderStatus> {
     supported: true,
     connected: state === 'granted',
     needsPermission: state !== 'granted',
-    folderName: handle.name || SAGE_FOLDER_NAME,
+    folderName: handle.name || meta.folderName || SAGE_FOLDER_NAME,
     parentLabel: meta.parentLabel,
     autoSync: meta.autoSync,
     lastSavedAt: meta.lastSavedAt,
@@ -210,13 +210,26 @@ export async function getConnectedFolderInfo(): Promise<SageFolderStatus> {
   };
 }
 
+export function setCustomFolderName(name: string): string {
+  const safe = sanitizeFileName(name || SAGE_FOLDER_NAME).slice(0, 60) || SAGE_FOLDER_NAME;
+  const meta = readMeta();
+  writeMeta({ ...meta, folderName: safe });
+  return safe;
+}
+
 export function setAutoSyncEnabled(autoSync: boolean): void {
   const meta = readMeta();
   writeMeta({ ...meta, autoSync });
 }
 
-export async function connectSageConnectFolder(): Promise<SageFolderStatus> {
+export async function connectSageConnectFolder(customFolderName?: string): Promise<SageFolderStatus> {
+  const metaBefore = readMeta();
+  const desiredName =
+    sanitizeFileName((customFolderName ?? metaBefore.folderName) || SAGE_FOLDER_NAME).slice(0, 60) ||
+    SAGE_FOLDER_NAME;
+
   if (!isFolderPickerSupported()) {
+    setCustomFolderName(desiredName);
     throw new Error('This browser uses direct file downloads to save into your device storage.');
   }
   const picker = (
@@ -235,21 +248,21 @@ export async function connectSageConnectFolder(): Promise<SageFolderStatus> {
     startIn: 'documents',
   });
 
-  // Always create/open a dedicated "Sage Connect" folder inside the selected directory
-  // unless the user already selected a folder named "Sage Connect".
+  // Always create/open the user's named folder inside the selected directory
+  // unless they already picked a folder with that exact name.
   const root =
-    chosen.name.trim().toLowerCase() === SAGE_FOLDER_NAME.toLowerCase()
+    chosen.name.trim().toLowerCase() === desiredName.toLowerCase()
       ? chosen
-      : ((await chosen.getDirectoryHandle(SAGE_FOLDER_NAME, { create: true })) as FsDirectoryHandle);
+      : ((await chosen.getDirectoryHandle(desiredName, { create: true })) as FsDirectoryHandle);
 
   await ensureSubfolders(root);
   await storeHandle(root);
 
   const meta = readMeta();
   const nextMeta: StoredFolderMeta = {
-    folderName: root.name || SAGE_FOLDER_NAME,
+    folderName: root.name || desiredName,
     parentLabel:
-      chosen.name.trim().toLowerCase() === SAGE_FOLDER_NAME.toLowerCase()
+      chosen.name.trim().toLowerCase() === desiredName.toLowerCase()
         ? 'Device Storage'
         : chosen.name,
     connectedAt: new Date().toISOString(),
@@ -261,13 +274,13 @@ export async function connectSageConnectFolder(): Promise<SageFolderStatus> {
 
   // Drop a helpful README file inside the folder so users always recognize it
   try {
-    const readmeHandle = await root.getFileHandle('README - Sage Connect.txt', { create: true });
+    const readmeHandle = await root.getFileHandle(`README - ${desiredName}.txt`, { create: true });
     const writable = await readmeHandle.createWritable();
     await writable.write(
-      `Sage Connect Device Storage\n` +
+      `${desiredName} — Sage Connect Device Storage\n` +
         `Created: ${new Date().toLocaleString()}\n\n` +
-        `All presentations, documents, chat backups, media, and finance exports saved\n` +
-        `by Sage Connect are stored directly inside this folder on your device.\n` +
+        `All files, exports, spreadsheets, documents, media, and reports downloaded\n` +
+        `from Sage Connect are saved directly inside this folder on your device.\n` +
         `These files stay safe on your phone or PC even if you uninstall the app.\n`
     );
     await writable.close();
@@ -386,7 +399,8 @@ export async function saveFileToSageConnect(params: {
   }
 
   if (params.fallbackDownload !== false) {
-    const prefixed = safeName.startsWith('Sage Connect') ? safeName : `Sage Connect - ${safeName}`;
+    const folderLabel = readMeta().folderName || SAGE_FOLDER_NAME;
+    const prefixed = safeName.startsWith(folderLabel) ? safeName : `${folderLabel} - ${safeName}`;
     downloadFallbackFile(blob, prefixed);
     return {
       savedToDeviceFolder: false,
@@ -400,7 +414,7 @@ export async function saveFileToSageConnect(params: {
     savedToDeviceFolder: false,
     usedFallbackDownload: false,
     pathLabel: '',
-    message: 'Connect your Sage Connect folder first to auto-save directly to device storage.',
+    message: 'Connect your device folder first to auto-save directly to phone storage.',
   };
 }
 

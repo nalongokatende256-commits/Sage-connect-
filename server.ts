@@ -49,7 +49,7 @@ function loadOrCreateSessionSecret(): string {
 }
 const SESSION_SECRET = loadOrCreateSessionSecret();
 const SESSION_COOKIE_NAME = 'sage_session';
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 365; // 1 year — stays logged in until explicit logout
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 365 * 10; // 10 years — stays logged in until explicit logout
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -185,6 +185,159 @@ interface StoredVersusInvite {
   respondedAt?: string;
 }
 
+interface StoredCompanyPostComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorInitials: string;
+  authorColor: string;
+  text: string;
+  createdAt: string;
+}
+
+interface StoredCompanyPost {
+  id: string;
+  companyId: string;
+  authorId: string;
+  authorName: string;
+  authorInitials: string;
+  authorColor: string;
+  authorRole?: string;
+  title: string;
+  body: string;
+  category: 'update' | 'workspace' | 'file' | 'finance' | 'task' | 'photo' | 'proposal' | 'meeting';
+  imageUrl?: string;
+  attachmentLabel?: string;
+  meetingId?: string;
+  meetingProposalId?: string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  approvalNote?: string;
+  approvedByName?: string;
+  likedBy: string[];
+  comments: StoredCompanyPostComment[];
+  createdAt: string;
+}
+
+type StoredMeetingRole = 'participant' | 'secretary' | 'chairperson';
+type StoredMeetingSectionKey = 'agenda' | 'attendance' | 'discussion' | 'proposals' | 'decisions' | 'actions';
+
+interface StoredMeeting {
+  id: string;
+  companyId: string;
+  title: string;
+  meetingCode: string;
+  creatorId: string;
+  creatorName: string;
+  chairpersonId: string | null;
+  chairpersonName: string | null;
+  chairpersonIsTemporary: boolean;
+  realChairpersonHash: string | null;
+  secretaryId: string | null;
+  secretaryName: string | null;
+  secretaryIsTemporary: boolean;
+  chairCodeHash: string | null;
+  chairCodeExpiresAt: number | null;
+  secCodeHash: string | null;
+  secCodeExpiresAt: number | null;
+  agendaLocked: boolean;
+  participants: {
+    id: string;
+    name: string;
+    initials: string;
+    color: string;
+    role: StoredMeetingRole;
+    isTemporaryRole?: boolean;
+    isRealChairperson?: boolean;
+    joinedAt: string;
+    lastSeenAt: number;
+    handRaised?: boolean;
+  }[];
+  agenda: {
+    id: string;
+    title: string;
+    notes: string;
+    durationMins: number;
+    status: 'upcoming' | 'discussing' | 'done';
+    addedBy: string;
+  }[];
+  attendance: {
+    id: string;
+    name: string;
+    status: 'present' | 'late' | 'absent' | 'excused';
+    note?: string;
+    markedAt: string;
+  }[];
+  discussions: {
+    id: string;
+    speaker: string;
+    text: string;
+    audioDataUrl?: string;
+    photoDataUrl?: string;
+    kind: 'note' | 'voice' | 'photo' | 'transcript';
+    createdAt: string;
+  }[];
+  proposals: {
+    id: string;
+    topic: string;
+    proposedById: string;
+    proposedByName: string;
+    details: string;
+    keyActions: string;
+    responsiblePerson: string;
+    targetDate: string;
+    attachmentName?: string;
+    audioMemoDataUrl?: string;
+    votes: Record<string, 'agree' | 'disagree' | 'neutral'>;
+    status: 'pending' | 'approved' | 'declined';
+    chairComment?: string;
+    decidedByName?: string;
+    decidedAt?: string;
+    appointedSecretaryId?: string;
+    appointedSecretaryName?: string;
+    createdAt: string;
+  }[];
+  actions: {
+    id: string;
+    title: string;
+    ownerName: string;
+    dueDate: string;
+    done: boolean;
+    sourceProposalId?: string;
+  }[];
+  sectionOrder: StoredMeetingSectionKey[];
+  activeElection: {
+    id: string;
+    targetRole: 'chairperson' | 'secretary';
+    candidateId: string;
+    candidateName: string;
+    startedAt: number;
+    endsAt: number;
+    votes: Record<string, 'yes' | 'no'>;
+    status: 'active' | 'passed' | 'expired';
+  } | null;
+  logs: { id: string; text: string; createdAt: string }[];
+  createdAt: string;
+}
+
+interface StoredMeetingRoleCodeInvite {
+  id: string;
+  companyId: string;
+  meetingId: string;
+  meetingTitle: string;
+  meetingCode: string;
+  fromUserId: string;
+  fromName: string;
+  toUserId: string;
+  toUsername?: string;
+  toName: string;
+  role: 'chairperson' | 'secretary';
+  code: string;
+  expiresAt: number;
+  createdAt: string;
+  usedAt?: string;
+  status: 'active' | 'used' | 'expired';
+}
+
 interface DatabaseSchema {
   companies: StoredCompany[];
   members: StoredMember[];
@@ -194,6 +347,9 @@ interface DatabaseSchema {
   collabRooms?: StoredCollabRoom[];
   globalUsernames?: Record<string, StoredGlobalUsername>;
   versusInvites?: StoredVersusInvite[];
+  companyPosts?: StoredCompanyPost[];
+  meetings?: StoredMeeting[];
+  meetingCodeInvites?: StoredMeetingRoleCodeInvite[];
 }
 
 interface StoredCollabRoom {
@@ -223,7 +379,17 @@ interface StoredCollabRoom {
     slideIdx: number;
     authorId: string;
     authorName: string;
-    field: 'title' | 'subtitle' | 'body' | 'theme' | 'add_note' | 'add_element' | 'slide_add';
+    field:
+      | 'title'
+      | 'subtitle'
+      | 'body'
+      | 'theme'
+      | 'add_note'
+      | 'add_element'
+      | 'edit_element'
+      | 'delete_element'
+      | 'slide_add';
+    targetElementId?: string;
     summary: string;
     newValue: unknown;
     previousValue?: unknown;
@@ -294,6 +460,8 @@ function readDb(): DatabaseSchema {
           ? parsed.globalUsernames
           : {},
       versusInvites: Array.isArray(parsed.versusInvites) ? parsed.versusInvites : [],
+      companyPosts: Array.isArray(parsed.companyPosts) ? parsed.companyPosts : [],
+      meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
     };
   } catch {
     return {
@@ -305,6 +473,8 @@ function readDb(): DatabaseSchema {
       collabRooms: [],
       globalUsernames: {},
       versusInvites: [],
+      companyPosts: [],
+      meetings: [],
     };
   }
 }
@@ -1780,8 +1950,8 @@ async function startServer() {
     const cleanId = normalizeSecretId(body.secretId);
     const cleanPassword = String(body.password || '');
 
-    if (!cleanName || !cleanId || !cleanPassword) {
-      res.status(400).json({ error: 'Enter your full name, 15-digit secret number, and password.' });
+    if (!cleanId || !cleanPassword) {
+      res.status(400).json({ error: 'Enter your 15-digit secret number and password.' });
       return;
     }
 
@@ -1808,14 +1978,14 @@ async function startServer() {
       return storedSecret === cleanId || storedLogin === cleanId;
     });
 
-    const nameMatches = member ? normalizeFullName(member.fullName) === cleanName : false;
+    const nameMatches = !cleanName || (member ? normalizeFullName(member.fullName) === cleanName : false);
     const passwordMatches = member ? verifyPassword(cleanPassword, member.passwordHash) : false;
 
     if (!member || !nameMatches || !passwordMatches) {
       recordAuthFailure(idKey);
       recordAuthFailure(ipKey);
       res.status(401).json({
-        error: 'Name, secret number, or password did not match. Check all three and try again.',
+        error: 'Secret number or password did not match. Please check and try again.',
       });
       return;
     }
@@ -1996,7 +2166,14 @@ async function startServer() {
     const companyMembers = db.members
       .filter((m) => m.companyId === company.id)
       .map(publicMember);
-    res.json({ token: freshToken, company, member: publicMember(member), members: companyMembers });
+    res.json({
+      token: freshToken,
+      secretId: member.secretId || member.loginId || '',
+      companyCode: company.companyCode || '',
+      company,
+      member: publicMember(member),
+      members: companyMembers,
+    });
   });
 
   // Update logged-in member's profile (enforcing globally unique username)
@@ -3161,6 +3338,15 @@ LIVE VOICE CALL RULES:
     return false;
   }
 
+  function serializeRoomForCaller(room: StoredCollabRoom, callerId: string) {
+    const isHost = room.hostId === callerId;
+    return {
+      ...room,
+      isHost,
+      proposals: isHost ? room.proposals : [],
+    };
+  }
+
   app.get('/api/collab-rooms', requireAuth, (req: AuthedRequest, res) => {
     const db = readDb();
     const caller = resolveCallerInfo(db, req.auth!);
@@ -3176,8 +3362,10 @@ LIVE VOICE CALL RULES:
         canvasType: r.canvasType,
         hostId: r.hostId,
         hostName: r.hostName,
+        isHost: r.hostId === caller.id,
         participantCount: r.participants.length,
-        pendingProposals: r.proposals.filter((p) => p.status === 'pending').length,
+        pendingProposals:
+          r.hostId === caller.id ? r.proposals.filter((p) => p.status === 'pending').length : 0,
         updatedAt: r.updatedAt,
       }));
     res.json({ rooms });
@@ -3270,7 +3458,7 @@ LIVE VOICE CALL RULES:
 
     db.collabRooms.push(room);
     writeDb(db);
-    res.status(201).json({ room });
+    res.status(201).json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.post('/api/collab-rooms/join', requireAuth, (req: AuthedRequest, res) => {
@@ -3327,7 +3515,7 @@ LIVE VOICE CALL RULES:
     }
     room.updatedAt = new Date().toISOString();
     writeDb(db);
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.get('/api/collab-rooms/:roomId', requireAuth, (req: AuthedRequest, res) => {
@@ -3338,7 +3526,7 @@ LIVE VOICE CALL RULES:
       res.status(404).json({ error: 'Workspace room not found.' });
       return;
     }
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.post('/api/collab-rooms/:roomId/mic', requireAuth, (req: AuthedRequest, res) => {
@@ -3358,7 +3546,7 @@ LIVE VOICE CALL RULES:
       room.updatedAt = new Date().toISOString();
       writeDb(db);
     }
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.post('/api/collab-rooms/:roomId/sync-canvas', requireAuth, (req: AuthedRequest, res) => {
@@ -3387,13 +3575,14 @@ LIVE VOICE CALL RULES:
     }
     room.updatedAt = new Date().toISOString();
     writeDb(db);
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.post('/api/collab-rooms/:roomId/propose', requireAuth, (req: AuthedRequest, res) => {
     const body = (req.body || {}) as {
       slideIdx?: number;
       field?: StoredCollabRoom['proposals'][number]['field'];
+      targetElementId?: string;
       summary?: string;
       newValue?: unknown;
       previousValue?: unknown;
@@ -3413,6 +3602,8 @@ LIVE VOICE CALL RULES:
       'theme',
       'add_note',
       'add_element',
+      'edit_element',
+      'delete_element',
       'slide_add',
     ]);
     if (!body.field || !allowedFields.has(body.field)) {
@@ -3430,6 +3621,10 @@ LIVE VOICE CALL RULES:
       authorId: caller.id,
       authorName: displayAuthor,
       field: body.field,
+      targetElementId:
+        typeof body.targetElementId === 'string'
+          ? body.targetElementId.trim().slice(0, 80)
+          : undefined,
       summary: String(body.summary || `Change ${body.field}`).trim().slice(0, 180),
       newValue: body.newValue,
       previousValue: body.previousValue,
@@ -3438,18 +3633,9 @@ LIVE VOICE CALL RULES:
     };
     room.proposals.unshift(proposal);
     room.proposals = room.proposals.slice(0, 60);
-    room.chat.push({
-      id: `c_${crypto.randomUUID().slice(0, 6)}`,
-      authorId: caller.id,
-      authorName: displayAuthor,
-      authorColor: caller.color,
-      text: `Requested change: ${proposal.summary}`,
-      kind: 'system',
-      createdAt: proposal.createdAt,
-    });
     room.updatedAt = proposal.createdAt;
     writeDb(db);
-    res.status(201).json({ room, proposal });
+    res.status(201).json({ room: serializeRoomForCaller(room, caller.id), proposal });
   });
 
   app.post('/api/collab-rooms/:roomId/proposals/:proposalId/decide', requireAuth, (req: AuthedRequest, res) => {
@@ -3500,6 +3686,17 @@ LIVE VOICE CALL RULES:
           const prevEls = Array.isArray(slide.elements) ? slide.elements : [];
           slide.elements = [...prevEls, prop.newValue].slice(0, 80);
           room.slides[idx] = slide;
+        } else if (prop.field === 'edit_element' && prop.targetElementId && prop.newValue && typeof prop.newValue === 'object') {
+          const prevEls = Array.isArray(slide.elements) ? (slide.elements as Record<string, unknown>[]) : [];
+          const patch = prop.newValue as Record<string, unknown>;
+          slide.elements = prevEls.map((el) =>
+            el.id === prop.targetElementId ? { ...el, ...patch, id: el.id } : el
+          );
+          room.slides[idx] = slide;
+        } else if (prop.field === 'delete_element' && prop.targetElementId) {
+          const prevEls = Array.isArray(slide.elements) ? (slide.elements as Record<string, unknown>[]) : [];
+          slide.elements = prevEls.filter((el) => el.id !== prop.targetElementId);
+          room.slides[idx] = slide;
         }
       }
       if (prop.field === 'slide_add' && prop.newValue && typeof prop.newValue === 'object') {
@@ -3526,7 +3723,7 @@ LIVE VOICE CALL RULES:
     });
     room.updatedAt = now;
     writeDb(db);
-    res.json({ room, proposal: prop });
+    res.json({ room: serializeRoomForCaller(room, caller.id), proposal: prop });
   });
 
   app.post('/api/collab-rooms/:roomId/chat', requireAuth, (req: AuthedRequest, res) => {
@@ -3554,7 +3751,7 @@ LIVE VOICE CALL RULES:
     room.chat = room.chat.slice(-120);
     room.updatedAt = new Date().toISOString();
     writeDb(db);
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.post('/api/collab-rooms/:roomId/snapshot', requireAuth, (req: AuthedRequest, res) => {
@@ -3576,7 +3773,7 @@ LIVE VOICE CALL RULES:
     room.versions = room.versions.slice(0, 25);
     room.updatedAt = new Date().toISOString();
     writeDb(db);
-    res.json({ room });
+    res.json({ room: serializeRoomForCaller(room, caller.id) });
   });
 
   app.delete('/api/collab-rooms/:roomId', requireAuth, (req: AuthedRequest, res) => {
@@ -3878,6 +4075,1351 @@ LIVE VOICE CALL RULES:
     invite.respondedAt = new Date().toISOString();
     writeDb(db);
     res.json({ ok: true, invite });
+  });
+
+  // ── Company Posts Feed (same-company sharing, like ONCE per user, comments) ──
+  function serializePost(p: StoredCompanyPost, callerId: string) {
+    return {
+      id: p.id,
+      companyId: p.companyId,
+      authorId: p.authorId,
+      authorName: p.authorName,
+      authorInitials: p.authorInitials,
+      authorColor: p.authorColor,
+      authorRole: p.authorRole || '',
+      title: p.title,
+      body: p.body,
+      category: p.category,
+      imageUrl: p.imageUrl,
+      attachmentLabel: p.attachmentLabel,
+      meetingId: p.meetingId,
+      meetingProposalId: p.meetingProposalId,
+      approvalStatus: p.approvalStatus,
+      approvalNote: p.approvalNote,
+      approvedByName: p.approvedByName,
+      likeCount: Array.isArray(p.likedBy) ? p.likedBy.length : 0,
+      likedByMe: Array.isArray(p.likedBy) ? p.likedBy.includes(callerId) : false,
+      comments: Array.isArray(p.comments) ? p.comments : [],
+      createdAt: p.createdAt,
+    };
+  }
+
+  app.get('/api/posts', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const posts = (db.companyPosts || [])
+      .filter((p) => p.companyId === caller.companyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100)
+      .map((p) => serializePost(p, caller.id));
+    res.json({ posts });
+  });
+
+  app.post('/api/posts', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      title?: string;
+      body?: string;
+      category?: string;
+      imageUrl?: string;
+      attachmentLabel?: string;
+      meetingId?: string;
+      meetingProposalId?: string;
+    };
+    const safeTitle = String(body.title || '').trim().slice(0, 120);
+    const safeBody = String(body.body || '').trim().slice(0, 2000);
+    const rawImage = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+    const safeImage =
+      rawImage &&
+      rawImage.length <= 2_100_000 &&
+      (rawImage.startsWith('data:image/') || rawImage.startsWith('https://'))
+        ? rawImage
+        : undefined;
+    if (!safeTitle && !safeBody && !safeImage) {
+      res.status(400).json({ error: 'Write a message or attach a photo before posting.' });
+      return;
+    }
+    const allowedCats = new Set(['update', 'workspace', 'file', 'finance', 'task', 'photo', 'proposal', 'meeting']);
+    const category = (allowedCats.has(String(body.category || ''))
+      ? body.category
+      : safeImage
+      ? 'photo'
+      : 'update') as StoredCompanyPost['category'];
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const member = db.members.find((m) => m.id === caller.id);
+    if (!Array.isArray(db.companyPosts)) db.companyPosts = [];
+    const post: StoredCompanyPost = {
+      id: `post_${crypto.randomUUID().slice(0, 10)}`,
+      companyId: caller.companyId,
+      authorId: caller.id,
+      authorName: caller.name,
+      authorInitials: caller.initials,
+      authorColor: caller.color,
+      authorRole: member?.role || 'Member',
+      title: safeTitle,
+      body: safeBody,
+      category,
+      imageUrl: safeImage,
+      attachmentLabel: body.attachmentLabel ? String(body.attachmentLabel).trim().slice(0, 100) : undefined,
+      meetingId: body.meetingId ? String(body.meetingId).slice(0, 80) : undefined,
+      meetingProposalId: body.meetingProposalId ? String(body.meetingProposalId).slice(0, 80) : undefined,
+      approvalStatus: category === 'proposal' ? 'pending' : undefined,
+      likedBy: [],
+      comments: [],
+      createdAt: new Date().toISOString(),
+    };
+    db.companyPosts.unshift(post);
+    db.companyPosts = db.companyPosts.slice(0, 500);
+    writeDb(db);
+    res.status(201).json({ post: serializePost(post, caller.id) });
+  });
+
+  app.post('/api/posts/:postId/decision', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { decision?: string; note?: string };
+    const decision = body.decision === 'approved' ? 'approved' : body.decision === 'rejected' ? 'rejected' : null;
+    if (!decision) {
+      res.status(400).json({ error: 'Invalid decision.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const post = (db.companyPosts || []).find((p) => p.id === req.params.postId);
+    if (!post || post.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const member = db.members.find((m) => m.id === caller.id);
+    const isLeader = member && (member.role === 'Founder' || member.role === 'Executive');
+    const linkedMeeting = post.meetingId
+      ? (db.meetings || []).find((m) => m.id === post.meetingId && m.companyId === caller.companyId)
+      : undefined;
+    const isChair = linkedMeeting && linkedMeeting.chairpersonId === caller.id;
+    if (!isLeader && !isChair) {
+      res.status(403).json({ error: 'Only the company leader or meeting Chairperson can approve or reject.' });
+      return;
+    }
+    post.approvalStatus = decision;
+    post.approvalNote = body.note ? String(body.note).trim().slice(0, 400) : undefined;
+    post.approvedByName = caller.name;
+
+    if (linkedMeeting && post.meetingProposalId) {
+      const prop = linkedMeeting.proposals.find((x) => x.id === post.meetingProposalId);
+      if (prop) {
+        prop.status = decision === 'approved' ? 'approved' : 'declined';
+        prop.chairComment = post.approvalNote;
+        prop.decidedByName = caller.name;
+        prop.decidedAt = new Date().toISOString();
+        linkedMeeting.logs.unshift({
+          id: `log_${crypto.randomUUID().slice(0, 8)}`,
+          text: `${caller.name} ${decision} proposal "${prop.topic}" from Company Posts.`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+    writeDb(db);
+    res.json({ post: serializePost(post, caller.id) });
+  });
+
+  app.post('/api/posts/:postId/like', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const post = (db.companyPosts || []).find((p) => p.id === req.params.postId);
+    if (!post || post.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    if (!Array.isArray(post.likedBy)) post.likedBy = [];
+    // Like strictly ONCE per user
+    const alreadyLiked = post.likedBy.includes(caller.id);
+    if (!alreadyLiked) {
+      post.likedBy.push(caller.id);
+      writeDb(db);
+    }
+    res.json({ post: serializePost(post, caller.id), alreadyLiked });
+  });
+
+  app.post('/api/posts/:postId/comments', requireAuth, (req: AuthedRequest, res) => {
+    const text = String((req.body || {}).text || '').trim().slice(0, 800);
+    if (!text) {
+      res.status(400).json({ error: 'Write a comment first.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const post = (db.companyPosts || []).find((p) => p.id === req.params.postId);
+    if (!post || post.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    if (!Array.isArray(post.comments)) post.comments = [];
+    post.comments.push({
+      id: `cmt_${crypto.randomUUID().slice(0, 8)}`,
+      authorId: caller.id,
+      authorName: caller.name,
+      authorInitials: caller.initials,
+      authorColor: caller.color,
+      text,
+      createdAt: new Date().toISOString(),
+    });
+    post.comments = post.comments.slice(-200);
+    writeDb(db);
+    res.status(201).json({ post: serializePost(post, caller.id) });
+  });
+
+  app.delete('/api/posts/:postId', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const idx = (db.companyPosts || []).findIndex((p) => p.id === req.params.postId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const post = db.companyPosts![idx];
+    if (post.companyId !== caller.companyId) {
+      res.status(403).json({ error: 'Not allowed to delete this post.' });
+      return;
+    }
+    const member = db.members.find((m) => m.id === caller.id);
+    const isAdmin = member && (member.role === 'Founder' || member.role === 'Executive');
+    if (post.authorId !== caller.id && !isAdmin) {
+      res.status(403).json({ error: 'Only the author or a company leader can delete this post.' });
+      return;
+    }
+    db.companyPosts!.splice(idx, 1);
+    writeDb(db);
+    res.json({ ok: true });
+  });
+
+  // ── Meetings & Governance APIs (Role-gated Secretary/Chairperson Codes + Real Chairperson Reclaim) ──
+  const DEFAULT_MEETING_ORDER: StoredMeetingSectionKey[] = [
+    'agenda',
+    'attendance',
+    'discussion',
+    'proposals',
+    'decisions',
+    'actions',
+  ];
+  const MEETING_CODE_TTL_MS = 3 * 60 * 1000; // 3 minutes for unclaimed Secretary/Chairperson codes
+
+  function generateSixDigits(): string {
+    return String(crypto.randomInt(100000, 1000000));
+  }
+
+  function hashMeetingSecret(secret: string): string {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(secret, salt, 32).toString('hex');
+    return `${salt}:${derived}`;
+  }
+
+  function verifyMeetingSecret(secret: string, stored: string | null): boolean {
+    if (!stored || !secret) return false;
+    const parts = stored.split(':');
+    if (parts.length !== 2) return false;
+    try {
+      const expected = Buffer.from(parts[1], 'hex');
+      const actual = crypto.scryptSync(secret, parts[0], 32);
+      if (expected.length !== actual.length) return false;
+      return crypto.timingSafeEqual(expected, actual);
+    } catch {
+      return false;
+    }
+  }
+
+  function serializeMeetingSummary(m: StoredMeeting, callerId: string) {
+    const me = m.participants.find((p) => p.id === callerId);
+    return {
+      id: m.id,
+      companyId: m.companyId,
+      title: m.title,
+      meetingCode: m.meetingCode,
+      creatorId: m.creatorId,
+      creatorName: m.creatorName,
+      participantCount: m.participants.length,
+      hasChairperson: Boolean(m.chairpersonId),
+      hasSecretary: Boolean(m.secretaryId),
+      chairpersonIsTemporary: Boolean(m.chairpersonIsTemporary),
+      secretaryIsTemporary: Boolean(m.secretaryIsTemporary),
+      myRole: me?.role || null,
+      pendingProposalCount: m.proposals.filter((p) => p.status === 'pending').length,
+      agendaLocked: Boolean(m.agendaLocked),
+      createdAt: m.createdAt,
+    };
+  }
+
+  function serializeMeeting(m: StoredMeeting, callerId: string) {
+    const me = m.participants.find((p) => p.id === callerId);
+    return {
+      id: m.id,
+      companyId: m.companyId,
+      title: m.title,
+      meetingCode: m.meetingCode,
+      creatorId: m.creatorId,
+      creatorName: m.creatorName,
+      chairpersonId: m.chairpersonId,
+      chairpersonName: m.chairpersonName,
+      chairpersonIsTemporary: Boolean(m.chairpersonIsTemporary),
+      realChairpersonNumberSet: Boolean(m.realChairpersonHash),
+      secretaryId: m.secretaryId,
+      secretaryName: m.secretaryName,
+      secretaryIsTemporary: Boolean(m.secretaryIsTemporary),
+      chairCodeExpiresAt: m.chairCodeExpiresAt,
+      secCodeExpiresAt: m.secCodeExpiresAt,
+      agendaLocked: Boolean(m.agendaLocked),
+      participants: m.participants,
+      agenda: m.agenda,
+      attendance: m.attendance,
+      discussions: m.discussions,
+      proposals: m.proposals,
+      actions: m.actions,
+      sectionOrder:
+        Array.isArray(m.sectionOrder) && m.sectionOrder.length === DEFAULT_MEETING_ORDER.length
+          ? m.sectionOrder
+          : DEFAULT_MEETING_ORDER,
+      activeElection: m.activeElection,
+      logs: m.logs.slice(0, 40),
+      myRole: me?.role || null,
+      createdAt: m.createdAt,
+    };
+  }
+
+  function ensureMeetingParticipant(
+    m: StoredMeeting,
+    caller: { id: string; name: string; initials: string; color: string },
+    role: StoredMeetingRole,
+    opts?: { isTemporaryRole?: boolean; isRealChairperson?: boolean }
+  ) {
+    const now = Date.now();
+    const existing = m.participants.find((p) => p.id === caller.id);
+    if (existing) {
+      existing.role = role;
+      existing.lastSeenAt = now;
+      if (typeof opts?.isTemporaryRole === 'boolean') existing.isTemporaryRole = opts.isTemporaryRole;
+      if (typeof opts?.isRealChairperson === 'boolean') existing.isRealChairperson = opts.isRealChairperson;
+    } else {
+      m.participants.push({
+        id: caller.id,
+        name: caller.name,
+        initials: caller.initials,
+        color: caller.color,
+        role,
+        isTemporaryRole: opts?.isTemporaryRole,
+        isRealChairperson: opts?.isRealChairperson,
+        joinedAt: new Date().toISOString(),
+        lastSeenAt: now,
+      });
+    }
+    if (!m.attendance.some((a) => a.id === caller.id)) {
+      m.attendance.push({
+        id: caller.id,
+        name: caller.name,
+        status: 'present',
+        markedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  function addMeetingLog(m: StoredMeeting, text: string) {
+    m.logs.unshift({
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      text,
+      createdAt: new Date().toISOString(),
+    });
+    m.logs = m.logs.slice(0, 60);
+  }
+
+  app.get('/api/meetings', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meetings = (db.meetings || [])
+      .filter((m) => m.companyId === caller.companyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((m) => serializeMeetingSummary(m, caller.id));
+    res.json({ meetings });
+  });
+
+  app.post('/api/meetings', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      title?: string;
+      realChairpersonNumber?: string;
+      joinAs?: StoredMeetingRole;
+    };
+    const title = String(body.title || '').trim().slice(0, 120) || 'Team Strategy Meeting';
+    const realNum = String(body.realChairpersonNumber || '').trim().slice(0, 32);
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    if (!Array.isArray(db.meetings)) db.meetings = [];
+
+    const meetingCode = generateSixDigits();
+    const chairCode = generateSixDigits();
+    const secCode = generateSixDigits();
+    const now = Date.now();
+    const meeting: StoredMeeting = {
+      id: `mtg_${crypto.randomUUID().slice(0, 10)}`,
+      companyId: caller.companyId,
+      title,
+      meetingCode,
+      creatorId: caller.id,
+      creatorName: caller.name,
+      chairpersonId: body.joinAs === 'chairperson' ? caller.id : null,
+      chairpersonName: body.joinAs === 'chairperson' ? caller.name : null,
+      chairpersonIsTemporary: false,
+      realChairpersonHash: realNum ? hashMeetingSecret(realNum) : null,
+      secretaryId: body.joinAs === 'secretary' ? caller.id : null,
+      secretaryName: body.joinAs === 'secretary' ? caller.name : null,
+      secretaryIsTemporary: false,
+      chairCodeHash: hashMeetingSecret(chairCode),
+      chairCodeExpiresAt: now + MEETING_CODE_TTL_MS,
+      secCodeHash: hashMeetingSecret(secCode),
+      secCodeExpiresAt: now + MEETING_CODE_TTL_MS,
+      agendaLocked: false,
+      participants: [],
+      agenda: [
+        {
+          id: `ag_${crypto.randomUUID().slice(0, 6)}`,
+          title: 'Opening & Welcome',
+          notes: 'Confirm attendance and review today’s meeting goals.',
+          durationMins: 10,
+          status: 'upcoming',
+          addedBy: caller.name,
+        },
+      ],
+      attendance: [],
+      discussions: [],
+      proposals: [],
+      actions: [],
+      sectionOrder: [...DEFAULT_MEETING_ORDER],
+      activeElection: null,
+      logs: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    const initialRole: StoredMeetingRole =
+      body.joinAs === 'chairperson' || body.joinAs === 'secretary' ? body.joinAs : 'participant';
+    ensureMeetingParticipant(meeting, caller, initialRole, {
+      isRealChairperson: initialRole === 'chairperson' && Boolean(realNum),
+    });
+    addMeetingLog(meeting, `${caller.name} created meeting "${title}" (ID: ${meetingCode}).`);
+    db.meetings.unshift(meeting);
+    db.meetings = db.meetings.slice(0, 100);
+    writeDb(db);
+
+    res.status(201).json({
+      meeting: serializeMeeting(meeting, caller.id),
+      generatedCodes: {
+        meetingCode,
+        chairpersonCode: chairCode,
+        secretaryCode: secCode,
+        expiresInSeconds: 180,
+      },
+    });
+  });
+
+  app.get('/api/meetings/my-role-codes', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const now = Date.now();
+    const callerUsername = normalizeUsername(
+      db.members.find((m) => m.id === caller.id)?.username || ''
+    );
+    const list = (db.meetingCodeInvites || [])
+      .filter((inv) => {
+        if (inv.toUserId === caller.id) return true;
+        if (callerUsername && inv.toUsername && normalizeUsername(inv.toUsername) === callerUsername) {
+          return true;
+        }
+        return false;
+      })
+      .map((inv) => {
+        const expired = inv.status === 'active' && now > inv.expiresAt;
+        const effectiveStatus: 'active' | 'used' | 'expired' = inv.usedAt
+          ? 'used'
+          : expired
+          ? 'expired'
+          : inv.status;
+        return {
+          id: inv.id,
+          meetingId: inv.meetingId,
+          meetingTitle: inv.meetingTitle,
+          meetingCode: inv.meetingCode,
+          fromName: inv.fromName,
+          role: inv.role,
+          code: effectiveStatus === 'active' ? inv.code : '',
+          expiresAt: inv.expiresAt,
+          expiresInSeconds: effectiveStatus === 'active' ? Math.max(0, Math.round((inv.expiresAt - now) / 1000)) : 0,
+          createdAt: inv.createdAt,
+          status: effectiveStatus,
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 20);
+    res.json({ invites: list });
+  });
+
+  app.get('/api/meetings/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.activeElection && meeting.activeElection.status === 'active' && Date.now() > meeting.activeElection.endsAt) {
+      meeting.activeElection.status = 'expired';
+      writeDb(db);
+    }
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/join', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      meetingId?: string;
+      meetingCode?: string;
+      role?: StoredMeetingRole;
+      roleCode?: string;
+      realChairpersonNumber?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const cleanCode = String(body.meetingCode || '').replace(/\D+/g, '');
+    const meeting = (db.meetings || []).find(
+      (m) =>
+        m.companyId === caller.companyId &&
+        ((body.meetingId && m.id === body.meetingId) || (cleanCode && m.meetingCode === cleanCode))
+    );
+    if (!meeting) {
+      res.status(404).json({ error: 'Meeting not found. Check the 6-digit meeting code and try again.' });
+      return;
+    }
+
+    const requestedRole: StoredMeetingRole =
+      body.role === 'chairperson' || body.role === 'secretary' ? body.role : 'participant';
+
+    if (requestedRole === 'participant') {
+      // NB: Regular users NEVER need a code to join!
+      const existing = meeting.participants.find((p) => p.id === caller.id);
+      const keepRole = existing ? existing.role : 'participant';
+      ensureMeetingParticipant(meeting, caller, keepRole);
+      addMeetingLog(meeting, `${caller.name} entered the meeting.`);
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    if (requestedRole === 'secretary') {
+      const code = String(body.roleCode || '').replace(/\D+/g, '');
+      const alreadySec = meeting.secretaryId === caller.id;
+      if (!alreadySec) {
+        if (!code || !meeting.secCodeHash) {
+          res.status(403).json({ error: 'Enter the 6-digit Secretary Access Code to unlock Secretary Mode.' });
+          return;
+        }
+        if (meeting.secCodeExpiresAt && Date.now() > meeting.secCodeExpiresAt) {
+          res.status(403).json({ error: 'This Secretary code expired after 3 minutes. Ask the Chairperson or creator to issue a new code.' });
+          return;
+        }
+        if (!verifyMeetingSecret(code, meeting.secCodeHash)) {
+          res.status(403).json({ error: 'Invalid Secretary Access Code.' });
+          return;
+        }
+        // Demote previous secretary if another member held it
+        if (meeting.secretaryId && meeting.secretaryId !== caller.id) {
+          const prev = meeting.participants.find((p) => p.id === meeting.secretaryId);
+          if (prev && prev.role === 'secretary') prev.role = 'participant';
+        }
+        meeting.secretaryId = caller.id;
+        meeting.secretaryName = caller.name;
+        meeting.secretaryIsTemporary = false;
+        meeting.secCodeHash = null;
+        meeting.secCodeExpiresAt = null;
+        for (const inv of db.meetingCodeInvites || []) {
+          if (inv.meetingId === meeting.id && inv.role === 'secretary' && inv.code === code && inv.status === 'active') {
+            inv.status = 'used';
+            inv.usedAt = new Date().toISOString();
+          }
+        }
+        addMeetingLog(meeting, `${caller.name} verified Secretary code and activated Secretary Mode.`);
+      }
+      ensureMeetingParticipant(meeting, caller, 'secretary', { isTemporaryRole: false });
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    // requestedRole === 'chairperson'
+    const chairCode = String(body.roleCode || '').replace(/\D+/g, '');
+    const realNum = String(body.realChairpersonNumber || '').trim();
+    const alreadyChair = meeting.chairpersonId === caller.id;
+    let verifiedByRealNum = false;
+    if (!alreadyChair) {
+      if (realNum && meeting.realChairpersonHash && verifyMeetingSecret(realNum, meeting.realChairpersonHash)) {
+        verifiedByRealNum = true;
+      } else if (chairCode && meeting.chairCodeHash) {
+        if (meeting.chairCodeExpiresAt && Date.now() > meeting.chairCodeExpiresAt) {
+          res.status(403).json({ error: 'This Chairperson code expired after 3 minutes. Request a new code or enter your Real Chairperson Number.' });
+          return;
+        }
+        if (!verifyMeetingSecret(chairCode, meeting.chairCodeHash)) {
+          res.status(403).json({ error: 'Invalid Chairperson Access Code.' });
+          return;
+        }
+        meeting.chairCodeHash = null;
+        meeting.chairCodeExpiresAt = null;
+        for (const inv of db.meetingCodeInvites || []) {
+          if (inv.meetingId === meeting.id && inv.role === 'chairperson' && inv.code === chairCode && inv.status === 'active') {
+            inv.status = 'used';
+            inv.usedAt = new Date().toISOString();
+          }
+        }
+      } else {
+        res.status(403).json({ error: 'Enter the 6-digit Chairperson Code or your registered Chairperson Secret Number.' });
+        return;
+      }
+      if (meeting.chairpersonId && meeting.chairpersonId !== caller.id) {
+        const prev = meeting.participants.find((p) => p.id === meeting.chairpersonId);
+        if (prev && prev.role === 'chairperson') {
+          prev.role = 'participant';
+          prev.isTemporaryRole = false;
+          prev.isRealChairperson = false;
+        }
+        addMeetingLog(
+          meeting,
+          verifiedByRealNum
+            ? `Real Chairperson ${caller.name} verified their number and reclaimed the seat. Previous temporary holder was moved back to Participant.`
+            : `${caller.name} verified the Chairperson code.`
+        );
+      } else {
+        addMeetingLog(meeting, `${caller.name} entered as Chairperson.`);
+      }
+      meeting.chairpersonId = caller.id;
+      meeting.chairpersonName = caller.name;
+      meeting.chairpersonIsTemporary = false;
+    }
+    ensureMeetingParticipant(meeting, caller, 'chairperson', {
+      isTemporaryRole: false,
+      isRealChairperson: verifiedByRealNum || alreadyChair,
+    });
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/regenerate-codes', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const isCreator = meeting.creatorId === caller.id;
+    const isChair = meeting.chairpersonId === caller.id;
+    if (!isCreator && !isChair) {
+      res.status(403).json({ error: 'Only the meeting creator or Chairperson can issue new access codes.' });
+      return;
+    }
+    const chairCode = generateSixDigits();
+    const secCode = generateSixDigits();
+    const now = Date.now();
+    meeting.chairCodeHash = hashMeetingSecret(chairCode);
+    meeting.chairCodeExpiresAt = now + MEETING_CODE_TTL_MS;
+    meeting.secCodeHash = hashMeetingSecret(secCode);
+    meeting.secCodeExpiresAt = now + MEETING_CODE_TTL_MS;
+    addMeetingLog(meeting, `${caller.name} issued fresh 3-minute Secretary & Chairperson codes.`);
+    writeDb(db);
+    res.json({
+      meeting: serializeMeeting(meeting, caller.id),
+      generatedCodes: {
+        meetingCode: meeting.meetingCode,
+        chairpersonCode: chairCode,
+        secretaryCode: secCode,
+        expiresInSeconds: 180,
+      },
+    });
+  });
+
+  app.post('/api/meetings/:id/send-role-code', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      targetUserId?: string;
+      targetUsername?: string;
+      role?: 'secretary' | 'chairperson';
+    };
+    const targetRole = body.role === 'chairperson' ? 'chairperson' : 'secretary';
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const isCreator = meeting.creatorId === caller.id;
+    const isChair = meeting.chairpersonId === caller.id;
+    if (!isCreator && !isChair) {
+      res.status(403).json({ error: 'Only the meeting creator or Chairperson can send role codes.' });
+      return;
+    }
+
+    const cleanUsername = normalizeUsername(body.targetUsername || '');
+    const rawUserId = String(body.targetUserId || '').trim();
+    let targetId = '';
+    let targetName = '';
+    let targetUsername = '';
+
+    if (rawUserId) {
+      const m = db.members.find((x) => x.id === rawUserId);
+      if (m) {
+        targetId = m.id;
+        targetName = m.fullName;
+        targetUsername = m.username ? normalizeUsername(m.username) : '';
+      }
+    }
+    if (!targetId && cleanUsername) {
+      const g = (db.globalUsernames || {})[cleanUsername];
+      if (g) {
+        targetId = g.userId;
+        targetName = g.displayName;
+        targetUsername = g.username;
+      } else {
+        const m = db.members.find((x) => x.username && normalizeUsername(x.username) === cleanUsername);
+        if (m) {
+          targetId = m.id;
+          targetName = m.fullName;
+          targetUsername = cleanUsername;
+        }
+      }
+    }
+    if (!targetId) {
+      res.status(404).json({ error: 'No user found with that username or member selection.' });
+      return;
+    }
+
+    const code = generateSixDigits();
+    const now = Date.now();
+    const expiresAt = now + MEETING_CODE_TTL_MS;
+    if (targetRole === 'secretary') {
+      meeting.secCodeHash = hashMeetingSecret(code);
+      meeting.secCodeExpiresAt = expiresAt;
+    } else {
+      meeting.chairCodeHash = hashMeetingSecret(code);
+      meeting.chairCodeExpiresAt = expiresAt;
+    }
+
+    if (!Array.isArray(db.meetingCodeInvites)) db.meetingCodeInvites = [];
+    // Expire previous active codes sent for this meeting+role
+    for (const prev of db.meetingCodeInvites) {
+      if (prev.meetingId === meeting.id && prev.role === targetRole && prev.status === 'active') {
+        prev.status = 'expired';
+      }
+    }
+    const invite: StoredMeetingRoleCodeInvite = {
+      id: `mci_${crypto.randomUUID().slice(0, 10)}`,
+      companyId: meeting.companyId,
+      meetingId: meeting.id,
+      meetingTitle: meeting.title,
+      meetingCode: meeting.meetingCode,
+      fromUserId: caller.id,
+      fromName: caller.name,
+      toUserId: targetId,
+      toUsername: targetUsername || undefined,
+      toName: targetName,
+      role: targetRole,
+      code,
+      expiresAt,
+      createdAt: new Date().toISOString(),
+      status: 'active',
+    };
+    db.meetingCodeInvites.unshift(invite);
+    db.meetingCodeInvites = db.meetingCodeInvites.slice(0, 200);
+    addMeetingLog(
+      meeting,
+      `${caller.name} sent a 3-minute ${targetRole} code directly to ${targetName}${targetUsername ? ` (@${targetUsername})` : ''}.`
+    );
+    writeDb(db);
+
+    res.status(201).json({
+      ok: true,
+      meeting: serializeMeeting(meeting, caller.id),
+      sentTo: {
+        name: targetName,
+        username: targetUsername || undefined,
+        role: targetRole,
+        code,
+        expiresInSeconds: 180,
+      },
+    });
+  });
+
+  app.post('/api/meetings/:id/recovery', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      action?: 'claim_chairperson' | 'step_in_secretary' | 'start_election' | 'vote_election' | 'reclaim_chairperson';
+      targetRole?: 'chairperson' | 'secretary';
+      vote?: 'yes' | 'no';
+      realChairpersonNumber?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+
+    if (body.action === 'reclaim_chairperson') {
+      const secretNum = String(body.realChairpersonNumber || '').trim();
+      if (!meeting.realChairpersonHash) {
+        res.status(400).json({ error: 'No Real Chairperson Number was registered for this meeting.' });
+        return;
+      }
+      if (!verifyMeetingSecret(secretNum, meeting.realChairpersonHash)) {
+        res.status(403).json({ error: 'That number does not match the registered Real Chairperson Number.' });
+        return;
+      }
+      const prevChairName = meeting.chairpersonName;
+      if (meeting.chairpersonId && meeting.chairpersonId !== caller.id) {
+        const prev = meeting.participants.find((p) => p.id === meeting.chairpersonId);
+        if (prev) {
+          prev.role = 'participant';
+          prev.isTemporaryRole = false;
+          prev.isRealChairperson = false;
+        }
+      }
+      meeting.chairpersonId = caller.id;
+      meeting.chairpersonName = caller.name;
+      meeting.chairpersonIsTemporary = false;
+      ensureMeetingParticipant(meeting, caller, 'chairperson', {
+        isTemporaryRole: false,
+        isRealChairperson: true,
+      });
+      addMeetingLog(
+        meeting,
+        prevChairName && prevChairName !== caller.name
+          ? `Real Chairperson ${caller.name} reclaimed control! Temporary holder ${prevChairName} was automatically removed back to Participant.`
+          : `Real Chairperson ${caller.name} reclaimed control.`
+      );
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    if (body.action === 'claim_chairperson') {
+      if (meeting.chairpersonId && !meeting.chairpersonIsTemporary && meeting.chairpersonId !== caller.id) {
+        res.status(409).json({ error: `${meeting.chairpersonName} is already active as Chairperson.` });
+        return;
+      }
+      if (meeting.chairpersonId && meeting.chairpersonId !== caller.id) {
+        const prev = meeting.participants.find((p) => p.id === meeting.chairpersonId);
+        if (prev) prev.role = 'participant';
+      }
+      meeting.chairpersonId = caller.id;
+      meeting.chairpersonName = caller.name;
+      meeting.chairpersonIsTemporary = true;
+      ensureMeetingParticipant(meeting, caller, 'chairperson', { isTemporaryRole: true });
+      addMeetingLog(meeting, `${caller.name} temporarily claimed the Chairperson role (auto-removed if real Chairperson enters their number).`);
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    if (body.action === 'step_in_secretary') {
+      if (meeting.secretaryId && !meeting.secretaryIsTemporary && meeting.secretaryId !== caller.id) {
+        res.status(409).json({ error: `${meeting.secretaryName} is already active as Secretary.` });
+        return;
+      }
+      if (meeting.secretaryId && meeting.secretaryId !== caller.id) {
+        const prev = meeting.participants.find((p) => p.id === meeting.secretaryId);
+        if (prev) prev.role = 'participant';
+      }
+      meeting.secretaryId = caller.id;
+      meeting.secretaryName = caller.name;
+      meeting.secretaryIsTemporary = true;
+      ensureMeetingParticipant(meeting, caller, 'secretary', { isTemporaryRole: true });
+      addMeetingLog(meeting, `${caller.name} stepped in as temporary Secretary.`);
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    if (body.action === 'start_election') {
+      const targetRole = body.targetRole === 'secretary' ? 'secretary' : 'chairperson';
+      meeting.activeElection = {
+        id: `el_${crypto.randomUUID().slice(0, 8)}`,
+        targetRole,
+        candidateId: caller.id,
+        candidateName: caller.name,
+        startedAt: Date.now(),
+        endsAt: Date.now() + 60_000,
+        votes: { [caller.id]: 'yes' },
+        status: 'active',
+      };
+      addMeetingLog(meeting, `60-second vote started to elect ${caller.name} as ${targetRole}.`);
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    if (body.action === 'vote_election' && meeting.activeElection) {
+      const el = meeting.activeElection;
+      if (el.status !== 'active' || Date.now() > el.endsAt) {
+        el.status = 'expired';
+        writeDb(db);
+        res.status(400).json({ error: 'This election vote has ended.' });
+        return;
+      }
+      el.votes[caller.id] = body.vote === 'no' ? 'no' : 'yes';
+      const yesCount = Object.values(el.votes).filter((v) => v === 'yes').length;
+      const needed = Math.max(1, Math.ceil(meeting.participants.length / 2));
+      if (yesCount >= needed) {
+        el.status = 'passed';
+        const candidate = meeting.participants.find((p) => p.id === el.candidateId);
+        if (el.targetRole === 'chairperson') {
+          if (meeting.chairpersonId && meeting.chairpersonId !== el.candidateId) {
+            const prev = meeting.participants.find((p) => p.id === meeting.chairpersonId);
+            if (prev) prev.role = 'participant';
+          }
+          meeting.chairpersonId = el.candidateId;
+          meeting.chairpersonName = el.candidateName;
+          meeting.chairpersonIsTemporary = true;
+          if (candidate) {
+            candidate.role = 'chairperson';
+            candidate.isTemporaryRole = true;
+          }
+        } else {
+          if (meeting.secretaryId && meeting.secretaryId !== el.candidateId) {
+            const prev = meeting.participants.find((p) => p.id === meeting.secretaryId);
+            if (prev) prev.role = 'participant';
+          }
+          meeting.secretaryId = el.candidateId;
+          meeting.secretaryName = el.candidateName;
+          meeting.secretaryIsTemporary = true;
+          if (candidate) {
+            candidate.role = 'secretary';
+            candidate.isTemporaryRole = true;
+          }
+        }
+        addMeetingLog(meeting, `${el.candidateName} was elected temporary ${el.targetRole}!`);
+      }
+      writeDb(db);
+      res.json({ meeting: serializeMeeting(meeting, caller.id) });
+      return;
+    }
+
+    res.status(400).json({ error: 'Invalid recovery action.' });
+  });
+
+  app.post('/api/meetings/:id/appoint-secretary', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { memberId?: string; proposalId?: string };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.chairpersonId !== caller.id && meeting.creatorId !== caller.id) {
+      res.status(403).json({ error: 'Only the Chairperson can appoint the Secretary.' });
+      return;
+    }
+    const target =
+      meeting.participants.find((p) => p.id === body.memberId) ||
+      meeting.participants.find((p) => p.id !== caller.id);
+    if (!target) {
+      res.status(404).json({ error: 'Select a participant to appoint as Secretary.' });
+      return;
+    }
+    if (meeting.secretaryId && meeting.secretaryId !== target.id) {
+      const prev = meeting.participants.find((p) => p.id === meeting.secretaryId);
+      if (prev && prev.role === 'secretary') prev.role = 'participant';
+    }
+    meeting.secretaryId = target.id;
+    meeting.secretaryName = target.name;
+    meeting.secretaryIsTemporary = false;
+    target.role = 'secretary';
+    target.isTemporaryRole = false;
+    if (body.proposalId) {
+      const prop = meeting.proposals.find((p) => p.id === body.proposalId);
+      if (prop) {
+        prop.appointedSecretaryId = target.id;
+        prop.appointedSecretaryName = target.name;
+      }
+    }
+    addMeetingLog(meeting, `Chairperson ${caller.name} appointed ${target.name} as Secretary.`);
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/agenda', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      op: 'add' | 'update' | 'delete' | 'lock';
+      id?: string;
+      title?: string;
+      notes?: string;
+      durationMins?: number;
+      status?: 'upcoming' | 'discussing' | 'done';
+      locked?: boolean;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.secretaryId !== caller.id && meeting.chairpersonId !== caller.id) {
+      res.status(403).json({ error: 'Only the Secretary or Chairperson can edit the Agenda.' });
+      return;
+    }
+    if (body.op === 'lock') {
+      if (meeting.chairpersonId !== caller.id) {
+        res.status(403).json({ error: 'Only the Chairperson can lock or unlock the Agenda.' });
+        return;
+      }
+      meeting.agendaLocked = Boolean(body.locked);
+      addMeetingLog(meeting, `${caller.name} ${meeting.agendaLocked ? 'locked' : 'unlocked'} the agenda.`);
+    } else if (body.op === 'add') {
+      meeting.agenda.push({
+        id: `ag_${crypto.randomUUID().slice(0, 8)}`,
+        title: String(body.title || '').trim().slice(0, 140) || 'New Agenda Item',
+        notes: String(body.notes || '').trim().slice(0, 1500),
+        durationMins: Math.max(1, Math.min(240, Number(body.durationMins) || 10)),
+        status: 'upcoming',
+        addedBy: caller.name,
+      });
+    } else if (body.op === 'update' && body.id) {
+      const item = meeting.agenda.find((a) => a.id === body.id);
+      if (item) {
+        if (typeof body.title === 'string') item.title = body.title.trim().slice(0, 140);
+        if (typeof body.notes === 'string') item.notes = body.notes.trim().slice(0, 1500);
+        if (typeof body.durationMins === 'number') item.durationMins = Math.max(1, Math.min(240, body.durationMins));
+        if (body.status) item.status = body.status;
+      }
+    } else if (body.op === 'delete' && body.id) {
+      meeting.agenda = meeting.agenda.filter((a) => a.id !== body.id);
+    }
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/attendance', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      op: 'upsert' | 'delete';
+      id?: string;
+      name?: string;
+      status?: 'present' | 'late' | 'absent' | 'excused';
+      note?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.secretaryId !== caller.id && meeting.chairpersonId !== caller.id) {
+      res.status(403).json({ error: 'Only the Secretary or Chairperson can update Attendance.' });
+      return;
+    }
+    if (body.op === 'delete' && body.id) {
+      meeting.attendance = meeting.attendance.filter((a) => a.id !== body.id);
+    } else if (body.op === 'upsert') {
+      const id = body.id || `att_${crypto.randomUUID().slice(0, 8)}`;
+      const existing = meeting.attendance.find((a) => a.id === id);
+      const validStatus =
+        body.status === 'late' || body.status === 'absent' || body.status === 'excused'
+          ? body.status
+          : 'present';
+      if (existing) {
+        existing.status = validStatus;
+        if (typeof body.note === 'string') existing.note = body.note.slice(0, 200);
+        existing.markedAt = new Date().toISOString();
+      } else {
+        meeting.attendance.push({
+          id,
+          name: String(body.name || 'Guest Attendee').trim().slice(0, 80),
+          status: validStatus,
+          note: body.note ? String(body.note).slice(0, 200) : undefined,
+          markedAt: new Date().toISOString(),
+        });
+      }
+    }
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/discussions', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      op?: 'add' | 'delete';
+      id?: string;
+      speaker?: string;
+      text?: string;
+      kind?: 'note' | 'voice' | 'photo' | 'transcript';
+      audioDataUrl?: string;
+      photoDataUrl?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (body.op === 'delete' && body.id) {
+      if (meeting.secretaryId !== caller.id && meeting.chairpersonId !== caller.id) {
+        res.status(403).json({ error: 'Only the Secretary or Chairperson can delete discussion entries.' });
+        return;
+      }
+      meeting.discussions = meeting.discussions.filter((d) => d.id !== body.id);
+    } else {
+      const safeAudio =
+        typeof body.audioDataUrl === 'string' && body.audioDataUrl.startsWith('data:audio/') && body.audioDataUrl.length <= 2_200_000
+          ? body.audioDataUrl
+          : undefined;
+      const safePhoto =
+        typeof body.photoDataUrl === 'string' && body.photoDataUrl.startsWith('data:image/') && body.photoDataUrl.length <= 2_100_000
+          ? body.photoDataUrl
+          : undefined;
+      const text = String(body.text || '').trim().slice(0, 2000);
+      if (!text && !safeAudio && !safePhoto) {
+        res.status(400).json({ error: 'Enter discussion notes or attach media first.' });
+        return;
+      }
+      meeting.discussions.unshift({
+        id: `disc_${crypto.randomUUID().slice(0, 8)}`,
+        speaker: String(body.speaker || caller.name).trim().slice(0, 80),
+        text,
+        audioDataUrl: safeAudio,
+        photoDataUrl: safePhoto,
+        kind: body.kind || (safeAudio ? 'voice' : safePhoto ? 'photo' : 'note'),
+        createdAt: new Date().toISOString(),
+      });
+      meeting.discussions = meeting.discussions.slice(0, 200);
+    }
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/proposals', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      topic?: string;
+      proposedByName?: string;
+      details?: string;
+      keyActions?: string;
+      responsiblePerson?: string;
+      targetDate?: string;
+      attachmentName?: string;
+      audioMemoDataUrl?: string;
+      alsoPostToCompany?: boolean;
+    };
+    const topic = String(body.topic || '').trim().slice(0, 140);
+    const details = String(body.details || '').trim().slice(0, 2000);
+    if (!topic) {
+      res.status(400).json({ error: 'Enter a proposal topic first.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const safeAudio =
+      typeof body.audioMemoDataUrl === 'string' &&
+      body.audioMemoDataUrl.startsWith('data:audio/') &&
+      body.audioMemoDataUrl.length <= 2_200_000
+        ? body.audioMemoDataUrl
+        : undefined;
+    const prop = {
+      id: `prop_${crypto.randomUUID().slice(0, 8)}`,
+      topic,
+      proposedById: caller.id,
+      proposedByName: String(body.proposedByName || caller.name).trim().slice(0, 80),
+      details,
+      keyActions: String(body.keyActions || '').trim().slice(0, 800),
+      responsiblePerson: String(body.responsiblePerson || caller.name).trim().slice(0, 80),
+      targetDate: String(body.targetDate || '').trim().slice(0, 40),
+      attachmentName: body.attachmentName ? String(body.attachmentName).trim().slice(0, 120) : undefined,
+      audioMemoDataUrl: safeAudio,
+      votes: { [caller.id]: 'agree' as const },
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+    meeting.proposals.unshift(prop);
+    addMeetingLog(meeting, `${prop.proposedByName} posted proposal "${topic}" for voting & Chairperson approval.`);
+
+    // Optionally publish straight to Company Posts so everyone in the same company sees it & owner can approve/reject!
+    if (body.alsoPostToCompany !== false) {
+      if (!Array.isArray(db.companyPosts)) db.companyPosts = [];
+      const member = db.members.find((m) => m.id === caller.id);
+      db.companyPosts.unshift({
+        id: `post_${crypto.randomUUID().slice(0, 10)}`,
+        companyId: caller.companyId,
+        authorId: caller.id,
+        authorName: caller.name,
+        authorInitials: caller.initials,
+        authorColor: caller.color,
+        authorRole: member?.role || 'Member',
+        title: `Proposal: ${topic}`,
+        body: `${details}${prop.keyActions ? `\n\nKey Actions: ${prop.keyActions}` : ''}${prop.responsiblePerson ? `\nLead: ${prop.responsiblePerson}` : ''}${prop.targetDate ? ` · Target: ${prop.targetDate}` : ''}`,
+        category: 'proposal',
+        attachmentLabel: `Meeting: ${meeting.title}`,
+        meetingId: meeting.id,
+        meetingProposalId: prop.id,
+        approvalStatus: 'pending',
+        likedBy: [],
+        comments: [],
+        createdAt: new Date().toISOString(),
+      });
+    }
+    writeDb(db);
+    res.status(201).json({ meeting: serializeMeeting(meeting, caller.id), proposal: prop });
+  });
+
+  app.post('/api/meetings/:id/proposals/:propId/vote', requireAuth, (req: AuthedRequest, res) => {
+    const choice = (req.body || {}).vote;
+    const valid = choice === 'disagree' ? 'disagree' : choice === 'neutral' ? 'neutral' : 'agree';
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const prop = meeting.proposals.find((p) => p.id === req.params.propId);
+    if (!prop) {
+      res.status(404).json({ error: 'Proposal not found.' });
+      return;
+    }
+    prop.votes[caller.id] = valid;
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/proposals/:propId/decide', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { decision?: 'approved' | 'declined'; comment?: string };
+    const decision = body.decision === 'approved' ? 'approved' : body.decision === 'declined' ? 'declined' : null;
+    if (!decision) {
+      res.status(400).json({ error: 'Choose approve or decline.' });
+      return;
+    }
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.chairpersonId !== caller.id && meeting.creatorId !== caller.id) {
+      res.status(403).json({ error: 'Only the Chairperson can approve or decline proposals.' });
+      return;
+    }
+    const prop = meeting.proposals.find((p) => p.id === req.params.propId);
+    if (!prop) {
+      res.status(404).json({ error: 'Proposal not found.' });
+      return;
+    }
+    prop.status = decision;
+    prop.chairComment = body.comment ? String(body.comment).trim().slice(0, 400) : undefined;
+    prop.decidedByName = caller.name;
+    prop.decidedAt = new Date().toISOString();
+
+    if (decision === 'approved' && prop.keyActions) {
+      meeting.actions.unshift({
+        id: `act_${crypto.randomUUID().slice(0, 8)}`,
+        title: `${prop.topic}: ${prop.keyActions.slice(0, 120)}`,
+        ownerName: prop.responsiblePerson || prop.proposedByName,
+        dueDate: prop.targetDate || '',
+        done: false,
+        sourceProposalId: prop.id,
+      });
+    }
+    // Sync decision back to any linked company post
+    for (const post of db.companyPosts || []) {
+      if (post.companyId === caller.companyId && post.meetingProposalId === prop.id) {
+        post.approvalStatus = decision === 'approved' ? 'approved' : 'rejected';
+        post.approvalNote = prop.chairComment;
+        post.approvedByName = caller.name;
+      }
+    }
+    addMeetingLog(meeting, `Chairperson ${caller.name} ${decision} "${prop.topic}".`);
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/actions', requireAuth, (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as {
+      op: 'add' | 'toggle' | 'delete';
+      id?: string;
+      title?: string;
+      ownerName?: string;
+      dueDate?: string;
+    };
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.secretaryId !== caller.id && meeting.chairpersonId !== caller.id) {
+      res.status(403).json({ error: 'Only the Secretary or Chairperson can update Action Items.' });
+      return;
+    }
+    if (body.op === 'add') {
+      meeting.actions.unshift({
+        id: `act_${crypto.randomUUID().slice(0, 8)}`,
+        title: String(body.title || '').trim().slice(0, 180) || 'Action item',
+        ownerName: String(body.ownerName || caller.name).trim().slice(0, 80),
+        dueDate: String(body.dueDate || '').trim().slice(0, 40),
+        done: false,
+      });
+    } else if (body.op === 'toggle' && body.id) {
+      const item = meeting.actions.find((a) => a.id === body.id);
+      if (item) item.done = !item.done;
+    } else if (body.op === 'delete' && body.id) {
+      meeting.actions = meeting.actions.filter((a) => a.id !== body.id);
+    }
+    writeDb(db);
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/section-order', requireAuth, (req: AuthedRequest, res) => {
+    const rawOrder = (req.body || {}).sectionOrder;
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (meeting.secretaryId !== caller.id && meeting.chairpersonId !== caller.id) {
+      res.status(403).json({ error: 'Only the Secretary or Chairperson can reorder the Overall report.' });
+      return;
+    }
+    if (Array.isArray(rawOrder)) {
+      const validSet = new Set(DEFAULT_MEETING_ORDER);
+      const cleaned = rawOrder.filter((x): x is StoredMeetingSectionKey => typeof x === 'string' && validSet.has(x as StoredMeetingSectionKey));
+      const unique = Array.from(new Set(cleaned));
+      for (const k of DEFAULT_MEETING_ORDER) {
+        if (!unique.includes(k)) unique.push(k);
+      }
+      meeting.sectionOrder = unique;
+      writeDb(db);
+    }
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
+  });
+
+  app.post('/api/meetings/:id/hand-raise', requireAuth, (req: AuthedRequest, res) => {
+    const db = readDb();
+    const caller = resolveCallerInfo(db, req.auth!);
+    const meeting = (db.meetings || []).find((m) => m.id === req.params.id);
+    if (!meeting || meeting.companyId !== caller.companyId) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const me = meeting.participants.find((p) => p.id === caller.id);
+    if (me) {
+      me.handRaised = !me.handRaised;
+      writeDb(db);
+    }
+    res.json({ meeting: serializeMeeting(meeting, caller.id) });
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -171,9 +171,12 @@ export function saveGuestWorkspace(session: GuestSessionState, workspace: Compan
   }
 }
 
+export const GUEST_TOKEN_KEY = 'sage_connect_guest_token';
+
 export function clearGuestSession(): void {
   try {
     localStorage.removeItem(GUEST_SESSION_KEY);
+    localStorage.removeItem(GUEST_TOKEN_KEY);
   } catch {
     // Ignore
   }
@@ -368,11 +371,36 @@ export async function apiRequest<T>(
   return data;
 }
 
+function isTokenStillValid(token: string): boolean {
+  try {
+    const part = token.split('.')[0];
+    if (!part) return false;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(b64)) as { exp?: number };
+    return typeof json.exp === 'number' && json.exp > Date.now() + 60_000;
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchGuestApiToken(guestName: string): Promise<string> {
+  try {
+    const cached = localStorage.getItem(GUEST_TOKEN_KEY);
+    if (cached && isTokenStillValid(cached)) {
+      return cached;
+    }
+  } catch {
+    // Ignore storage read error
+  }
   const res = await apiRequest<{ token: string }>('/api/auth/guest', {
     method: 'POST',
     body: { guestName },
   });
+  try {
+    localStorage.setItem(GUEST_TOKEN_KEY, res.token);
+  } catch {
+    // Ignore storage write error
+  }
   return res.token;
 }
 

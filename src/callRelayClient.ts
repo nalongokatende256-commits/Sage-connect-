@@ -58,10 +58,18 @@ function computeRms(samples: Int16Array): number {
   return Math.sqrt(sumSq / samples.length);
 }
 
-async function getAuthHeader(): Promise<Record<string, string>> {
-  const token = await auth.currentUser?.getIdToken().catch(() => null);
-  if (!token) return {};
-  return { Authorization: `Bearer ${token}` };
+async function buildAuthHeader(getToken?: () => Promise<string | null>): Promise<Record<string, string>> {
+  try {
+    if (getToken) {
+      const provided = await getToken().catch(() => null);
+      if (provided) return { Authorization: `Bearer ${provided}` };
+    }
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (token) return { Authorization: `Bearer ${token}` };
+  } catch {
+    // Fall back to HttpOnly cookie session
+  }
+  return {};
 }
 
 export interface CallRelayCallbacks {
@@ -78,6 +86,7 @@ export class CallRelayClient {
   private readonly callId: string;
   private readonly peerUid: string;
   private readonly callbacks: CallRelayCallbacks;
+  private readonly getToken?: () => Promise<string | null>;
 
   private disposed = false;
   private streamAbort: AbortController | null = null;
@@ -104,10 +113,16 @@ export class CallRelayClient {
   private shouldSendVideo: (() => boolean) | null = null;
   private resumeHandler: (() => void) | null = null;
 
-  constructor(callId: string, peerUid: string, callbacks: CallRelayCallbacks) {
+  constructor(
+    callId: string,
+    peerUid: string,
+    callbacks: CallRelayCallbacks,
+    getToken?: () => Promise<string | null>
+  ) {
     this.callId = callId;
     this.peerUid = peerUid;
     this.callbacks = callbacks;
+    this.getToken = getToken;
   }
 
   public unlockAllAudio() {
@@ -178,18 +193,15 @@ export class CallRelayClient {
     this.streamAbort = ctrl;
 
     try {
-      const authHeader = await getAuthHeader();
+      const authHeader = await buildAuthHeader(this.getToken);
       if (this.disposed) return;
-      if (!authHeader.Authorization) {
-        this.callbacks.onError?.('Sign in required for call relay.');
-        return;
-      }
 
       const url = `/api/call-relay/${encodeURIComponent(this.callId)}/stream?peerUid=${encodeURIComponent(
         this.peerUid
       )}`;
       const res = await fetch(url, {
         method: 'GET',
+        credentials: 'include',
         headers: {
           ...authHeader,
           Accept: 'text/event-stream',
@@ -198,6 +210,10 @@ export class CallRelayClient {
         cache: 'no-store',
       });
 
+      if (res.status === 401) {
+        this.callbacks.onError?.('Please sign in again to connect call audio.');
+        return;
+      }
       if (!res.ok || !res.body) {
         throw new Error(`Relay HTTP ${res.status}`);
       }
@@ -457,10 +473,11 @@ export class CallRelayClient {
     }
 
     try {
-      const authHeader = await getAuthHeader();
-      if (!authHeader.Authorization || this.disposed) return;
+      const authHeader = await buildAuthHeader(this.getToken);
+      if (this.disposed) return;
       await fetch(`/api/call-relay/${encodeURIComponent(this.callId)}/media`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...authHeader,
@@ -503,10 +520,10 @@ export class CallRelayClient {
       void this.playCtx.close().catch(() => undefined);
       this.playCtx = null;
     }
-    void getAuthHeader().then((authHeader) => {
-      if (!authHeader.Authorization) return;
+    void buildAuthHeader(this.getToken).then((authHeader) => {
       void fetch(`/api/call-relay/${encodeURIComponent(this.callId)}/leave`, {
         method: 'POST',
+        credentials: 'include',
         headers: authHeader,
       }).catch(() => undefined);
     });

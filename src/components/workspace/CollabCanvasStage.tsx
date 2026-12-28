@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CanvasElement,
+  CanvasRulerState,
   STUDIO_THEMES,
   StudioSlide,
 } from './types';
@@ -8,7 +9,18 @@ import {
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 interface DragState {
-  mode: 'move' | 'resize' | 'line-start' | 'line-end' | 'line-move' | 'sketch-move' | 'sketch-resize';
+  mode:
+    | 'move'
+    | 'resize'
+    | 'line-start'
+    | 'line-end'
+    | 'line-move'
+    | 'sketch-move'
+    | 'sketch-resize'
+    | 'ruler-start'
+    | 'ruler-end'
+    | 'ruler-move'
+    | 'ruler-draw';
   id: string;
   handle?: ResizeHandle;
   startX: number;
@@ -36,17 +48,34 @@ interface CollabCanvasStageProps {
   sketchColor: string;
   sketchWidth: number;
   selectedId: string | null;
-  onSelectElement: (id: string | null) => void;
+  showOptions: boolean;
+  pendingInsert: boolean;
+  pendingLabel?: string;
+  ruler: CanvasRulerState | null;
+  rulerDraftLine: { x1: number; y1: number; x2: number; y2: number } | null;
+  onPlacePending: (xPct: number, yPct: number) => void;
+  onSelectElement: (id: string | null, showOptions?: boolean) => void;
   onCommitHistory: () => void;
   onUpdateElement: (id: string, patch: Partial<CanvasElement>, syncNow?: boolean) => void;
   onEditElement: (el: CanvasElement) => void;
   onDuplicateElement: (id: string) => void;
   onDeleteElement: (id: string) => void;
   onAddSketchPath: (pts: { x: number; y: number }[]) => void;
+  onUpdateRuler: (patch: Partial<CanvasRulerState>) => void;
+  onRulerLockToDraw: () => void;
+  onRulerDraftChange: (line: { x1: number; y1: number; x2: number; y2: number } | null) => void;
+  onRulerConfirmLine: () => void;
+  onRulerCancel: () => void;
   onTapTitle: () => void;
   onTapSubtitle: () => void;
   onDoubleTapEmpty: (clientX: number, clientY: number) => void;
   onDoubleTapObject: (id: string, label: string, clientX: number, clientY: number) => void;
+  typeMode?: boolean;
+  typingDraft?: { id: string | null; x: number; y: number; text: string; color: string; fontSize: number } | null;
+  onTapToType?: (xPct: number, yPct: number) => void;
+  onTypingDraftChange?: (text: string) => void;
+  onTypingDraftCommit?: () => void;
+  onTypingDraftCancel?: () => void;
 }
 
 const CHART_PALETTE = ['#3b82f6', '#f97316', '#10b981', '#8b5cf6', '#ef4444', '#06b6d4'];
@@ -181,12 +210,18 @@ function defaultBoxHeight(el: CanvasElement): number {
   return 14;
 }
 
+// Hollow/transparent by default so everything behind shapes is clearly visible until Edit → Fill!
 function renderElementContent(el: CanvasElement) {
   if (el.kind === 'red_note') {
     return (
       <div
-        className="w-full h-full rounded-lg border-2 border-red-500 bg-white/95 text-red-700 px-2 py-1.5 shadow-md leading-snug whitespace-pre-wrap break-words overflow-hidden"
-        style={{ fontSize: el.fontSize || 11, fontWeight: 700, opacity: el.opacity ?? 1 }}
+        className="w-full h-full rounded-lg border-2 border-red-500 text-red-600 px-2 py-1.5 shadow-sm leading-snug whitespace-pre-wrap break-words overflow-hidden"
+        style={{
+          background: el.filled ? el.bgColor || 'rgba(255,255,255,0.95)' : 'transparent',
+          fontSize: el.fontSize || 11,
+          fontWeight: 700,
+          opacity: el.opacity ?? 1,
+        }}
       >
         {el.text || 'Design note…'}
       </div>
@@ -211,11 +246,16 @@ function renderElementContent(el: CanvasElement) {
   }
   if (el.kind === 'shape') {
     const col = el.color || '#2563eb';
+    const isFilled = Boolean(el.filled);
     if (el.shapeType === 'circle') {
       return (
         <div
-          className="w-full h-full rounded-full border-2 shadow-sm"
-          style={{ background: el.bgColor || col, borderColor: '#ffffff88', opacity: el.opacity ?? 0.95 }}
+          className="w-full h-full rounded-full border-[2.5px]"
+          style={{
+            background: isFilled ? el.bgColor || col : 'transparent',
+            borderColor: col,
+            opacity: el.opacity ?? 1,
+          }}
         />
       );
     }
@@ -223,19 +263,25 @@ function renderElementContent(el: CanvasElement) {
       return (
         <svg viewBox="0 0 100 90" preserveAspectRatio="none" className="w-full h-full">
           <polygon
-            points="50,4 96,86 4,86"
-            fill={el.bgColor || col}
-            stroke="#ffffff88"
-            strokeWidth="2"
-            opacity={el.opacity ?? 0.95}
+            points="50,5 95,85 5,85"
+            fill={isFilled ? el.bgColor || col : 'none'}
+            stroke={col}
+            strokeWidth="4"
+            strokeLinejoin="round"
+            opacity={el.opacity ?? 1}
           />
         </svg>
       );
     }
     return (
       <div
-        className="w-full h-full rounded-lg border-2 border-white/60 shadow-sm px-2 py-1 flex items-center justify-center text-[10.5px] font-extrabold text-white overflow-hidden text-center"
-        style={{ background: el.bgColor || col, opacity: el.opacity ?? 0.95 }}
+        className="w-full h-full rounded-lg border-[2.5px] px-2 py-1 flex items-center justify-center text-[10.5px] font-extrabold overflow-hidden text-center"
+        style={{
+          background: isFilled ? el.bgColor || col : 'transparent',
+          borderColor: col,
+          color: isFilled ? '#ffffff' : col,
+          opacity: el.opacity ?? 1,
+        }}
       >
         {el.shapeType === 'process' ? el.text || 'Process Box' : el.text || ''}
       </div>
@@ -258,9 +304,9 @@ function renderElementContent(el: CanvasElement) {
   if (el.kind === 'icon') {
     return (
       <div
-        className="w-full h-full rounded-xl flex items-center justify-center shadow-md overflow-hidden"
+        className="w-full h-full rounded-xl flex items-center justify-center overflow-hidden"
         style={{
-          background: el.bgColor || 'rgba(37,99,235,0.14)',
+          background: el.filled ? el.bgColor || 'rgba(37,99,235,0.18)' : 'transparent',
           color: el.color || '#2563eb',
           opacity: el.opacity ?? 1,
         }}
@@ -286,6 +332,20 @@ const HANDLE_DEFS: { id: ResizeHandle; posClass: string; cursor: string; isCorne
   { id: 'e', posClass: 'top-1/2 -right-2 -translate-y-1/2', cursor: 'ew-resize', isCorner: false },
 ];
 
+// Project a point (px, py) onto the infinite line passing through ruler endpoints (x1,y1)→(x2,y2), clamped to segment
+function projectPointOntoRuler(
+  px: number,
+  py: number,
+  r: { x1: number; y1: number; x2: number; y2: number }
+) {
+  const vx = r.x2 - r.x1;
+  const vy = r.y2 - r.y1;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 0.001) return { x: r.x1, y: r.y1 };
+  const t = Math.min(1, Math.max(0, ((px - r.x1) * vx + (py - r.y1) * vy) / lenSq));
+  return { x: r.x1 + t * vx, y: r.y1 + t * vy };
+}
+
 export default function CollabCanvasStage({
   slide,
   isVersus,
@@ -298,6 +358,12 @@ export default function CollabCanvasStage({
   sketchColor,
   sketchWidth,
   selectedId,
+  showOptions,
+  pendingInsert,
+  pendingLabel,
+  ruler,
+  rulerDraftLine,
+  onPlacePending,
   onSelectElement,
   onCommitHistory,
   onUpdateElement,
@@ -305,17 +371,38 @@ export default function CollabCanvasStage({
   onDuplicateElement,
   onDeleteElement,
   onAddSketchPath,
+  onUpdateRuler,
+  onRulerLockToDraw,
+  onRulerDraftChange,
+  onRulerConfirmLine,
+  onRulerCancel,
   onTapTitle,
   onTapSubtitle,
   onDoubleTapEmpty,
   onDoubleTapObject,
+  typeMode = false,
+  typingDraft = null,
+  onTapToType,
+  onTypingDraftChange,
+  onTypingDraftCommit,
+  onTypingDraftCancel,
 }: CollabCanvasStageProps) {
   const theme = STUDIO_THEMES[slide.theme] || STUDIO_THEMES.light;
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const typingInputRef = useRef<HTMLTextAreaElement | null>(null);
   const lastTapRef = useRef<{ time: number; id: string }>({ time: 0, id: '' });
   const dragRef = useRef<DragState | null>(null);
   const [liveStroke, setLiveStroke] = useState<{ x: number; y: number }[]>([]);
   const [activeSizeReadout, setActiveSizeReadout] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typingDraft) {
+      const id = window.setTimeout(() => {
+        typingInputRef.current?.focus();
+      }, 20);
+      return () => window.clearTimeout(id);
+    }
+  }, [typingDraft?.x, typingDraft?.y, typingDraft?.id]);
 
   const gridStyle = showGrid
     ? {
@@ -353,24 +440,85 @@ export default function CollabCanvasStage({
   };
 
   const handlePointerDownStage = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (sketchMode) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setLiveStroke([getRelPct(e.clientX, e.clientY)]);
+    const pt = getRelPct(e.clientX, e.clientY);
+
+    // 1. Tap-to-place mode: drop pending object or ruler RIGHT where user tapped!
+    if (pendingInsert) {
+      e.stopPropagation();
+      onPlacePending(pt.x, pt.y);
       return;
     }
+
+    // 2. Ruler Pencil Draw mode: drag anywhere on stage to draw a straight line snapped along the ruler!
+    if (ruler && ruler.phase === 'draw') {
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const snapped = projectPointOntoRuler(pt.x, pt.y, ruler);
+      onRulerDraftChange({ x1: snapped.x, y1: snapped.y, x2: snapped.x, y2: snapped.y });
+      dragRef.current = {
+        mode: 'ruler-draw',
+        id: '__ruler__',
+        startX: snapped.x,
+        startY: snapped.y,
+        origX: snapped.x,
+        origY: snapped.y,
+        origW: 0,
+        origH: 0,
+        origX2: snapped.x,
+        origY2: snapped.y,
+        moved: true,
+      };
+      return;
+    }
+
+    // 3. Freehand Sketch Mode
+    if (sketchMode) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setLiveStroke([pt]);
+      return;
+    }
+
+    // 3b. Type Anywhere Mode: tapping anywhere moves the live blinking text cursor right there!
+    if (typeMode && onTapToType && e.target === e.currentTarget) {
+      e.stopPropagation();
+      onTapToType(pt.x, pt.y);
+      return;
+    }
+
+    // 4. Empty space tap:
     if (e.target === e.currentTarget) {
-      onSelectElement(null);
+      // If ruler is in adjust phase and user taps empty space -> lock ruler & auto-activate pencil!
+      if (ruler && ruler.phase === 'adjust') {
+        onRulerLockToDraw();
+        return;
+      }
+      if (typingDraft && onTypingDraftCommit) {
+        onTypingDraftCommit();
+      }
+      onSelectElement(null, false);
       checkDoubleTap('__empty__', 'Canvas', e.clientX, e.clientY);
     }
   };
 
   const handlePointerMoveStage = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    const rect = stageRef.current?.getBoundingClientRect();
+
+    // Ruler snapped line drawing
+    if (d?.mode === 'ruler-draw' && ruler && rect) {
+      const pt = getRelPct(e.clientX, e.clientY);
+      const snapped = projectPointOntoRuler(pt.x, pt.y, ruler);
+      const len = Math.round(Math.hypot(snapped.x - d.origX, snapped.y - d.origY));
+      onRulerDraftChange({ x1: d.origX, y1: d.origY, x2: snapped.x, y2: snapped.y });
+      setActiveSizeReadout(`Line ${len}%`);
+      return;
+    }
+
     if (sketchMode && liveStroke.length > 0) {
       setLiveStroke((prev) => [...prev, getRelPct(e.clientX, e.clientY)]);
       return;
     }
-    const d = dragRef.current;
-    const rect = stageRef.current?.getBoundingClientRect();
+
     if (!d || !rect || rect.width === 0 || rect.height === 0) return;
 
     const dxPct = ((e.clientX - d.startX) / rect.width) * 100;
@@ -378,11 +526,45 @@ export default function CollabCanvasStage({
 
     if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 3) {
       d.moved = true;
-      onCommitHistory();
+      if (!d.mode.startsWith('ruler-')) onCommitHistory();
     }
     if (!d.moved) return;
 
     const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+    if (d.mode === 'ruler-start') {
+      const nx = clamp(d.origX + dxPct, 2, 98);
+      const ny = clamp(d.origY + dyPct, 2, 98);
+      const deg = Math.round((Math.atan2(d.origY2 - ny, d.origX2 - nx) * 180) / Math.PI);
+      onUpdateRuler({ x1: nx, y1: ny });
+      setActiveSizeReadout(`Ruler ${deg}°`);
+      return;
+    }
+
+    if (d.mode === 'ruler-end') {
+      const nx2 = clamp(d.origX2 + dxPct, 2, 98);
+      const ny2 = clamp(d.origY2 + dyPct, 2, 98);
+      const deg = Math.round((Math.atan2(ny2 - d.origY, nx2 - d.origX) * 180) / Math.PI);
+      onUpdateRuler({ x2: nx2, y2: ny2 });
+      setActiveSizeReadout(`Ruler ${deg}°`);
+      return;
+    }
+
+    if (d.mode === 'ruler-move') {
+      const minDx = -Math.min(d.origX, d.origX2) + 2;
+      const maxDx = 98 - Math.max(d.origX, d.origX2);
+      const minDy = -Math.min(d.origY, d.origY2) + 2;
+      const maxDy = 98 - Math.max(d.origY, d.origY2);
+      const sx = clamp(dxPct, minDx, maxDx);
+      const sy = clamp(dyPct, minDy, maxDy);
+      onUpdateRuler({
+        x1: d.origX + sx,
+        y1: d.origY + sy,
+        x2: d.origX2 + sx,
+        y2: d.origY2 + sy,
+      });
+      return;
+    }
 
     if (d.mode === 'move') {
       const nx = clamp(d.origX + dxPct, 0, Math.max(0, 100 - d.origW));
@@ -485,18 +667,24 @@ export default function CollabCanvasStage({
   };
 
   const handlePointerUpStage = () => {
+    const d = dragRef.current;
+    if (d?.mode === 'ruler-draw') {
+      dragRef.current = null;
+      setActiveSizeReadout(null);
+      return;
+    }
     if (sketchMode && liveStroke.length > 1) {
       onAddSketchPath(liveStroke);
       setLiveStroke([]);
       return;
     }
     setLiveStroke([]);
-    if (dragRef.current?.moved) {
-      const finished = dragRef.current;
+    if (d?.moved) {
       dragRef.current = null;
       setActiveSizeReadout(null);
-      // Sync final position/size/endpoint cleanly once drag ends
-      onUpdateElement(finished.id, {}, true);
+      if (!d.mode.startsWith('ruler-')) {
+        onUpdateElement(d.id, {}, true);
+      }
     } else {
       dragRef.current = null;
       setActiveSizeReadout(null);
@@ -508,7 +696,7 @@ export default function CollabCanvasStage({
   const boxElements = slide.elements.filter((el) => el.kind !== 'sketch' && !isLineElement(el));
   const selectedEl = slide.elements.find((el) => el.id === selectedId) || null;
 
-  // Floating Edit / Duplicate / Delete action bar positioned near selected element
+  // Floating Edit / Delete / Clone / Move bar — ONLY shown when user taps an ALREADY-INSERTED object again!
   const renderFloatingToolbar = (el: CanvasElement) => {
     let anchorX = 50;
     let anchorY = 12;
@@ -548,10 +736,20 @@ export default function CollabCanvasStage({
         <button
           type="button"
           onClick={() => onDuplicateElement(el.id)}
-          title="Duplicate"
-          className="px-2 py-1 rounded-full bg-white/10 hover:bg-white/20 text-slate-100 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+          title="Clone"
+          className="px-2 py-1 rounded-full bg-white/10 hover:bg-white/20 text-slate-100 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap"
         >
           <i className="fa-solid fa-copy text-[9px]" />
+          <span>Clone</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectElement(el.id, false)}
+          title="Move & Adjust"
+          className="px-2 py-1 rounded-full bg-white/10 hover:bg-white/20 text-sky-200 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+        >
+          <i className="fa-solid fa-up-down-left-right text-[9px]" />
+          <span>Move</span>
         </button>
         <button
           type="button"
@@ -561,15 +759,197 @@ export default function CollabCanvasStage({
           <i className="fa-solid fa-trash text-[9px]" />
           <span>Delete</span>
         </button>
-        <button
-          type="button"
-          onClick={() => onSelectElement(null)}
-          title="Done"
-          className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
-        >
-          <i className="fa-solid fa-check text-[9px]" />
-        </button>
       </div>
+    );
+  };
+
+  // Interactive Drafting Ruler overlay
+  const renderRuler = () => {
+    if (!ruler) return null;
+    const midX = (ruler.x1 + ruler.x2) / 2;
+    const midY = (ruler.y1 + ruler.y2) / 2;
+    const lenPct = Math.max(8, Math.hypot(ruler.x2 - ruler.x1, ruler.y2 - ruler.y1));
+    const angleDeg = (Math.atan2(ruler.y2 - ruler.y1, ruler.x2 - ruler.x1) * 180) / Math.PI;
+    const ticks = Array.from({ length: Math.max(5, Math.floor(lenPct / 4)) });
+
+    return (
+      <>
+        {/* SVG translucent ruler body (exact percentage geometry aligned with canvas) */}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-30">
+          {/* Ruler straight guide edge */}
+          <line
+            x1={ruler.x1}
+            y1={ruler.y1}
+            x2={ruler.x2}
+            y2={ruler.y2}
+            stroke={ruler.phase === 'draw' ? '#10b981' : '#38bdf8'}
+            strokeWidth={ruler.thickness}
+            strokeLinecap="butt"
+            opacity="0.32"
+          />
+          <line
+            x1={ruler.x1}
+            y1={ruler.y1}
+            x2={ruler.x2}
+            y2={ruler.y2}
+            stroke={ruler.phase === 'draw' ? '#10b981' : '#0284c7'}
+            strokeWidth="0.65"
+            strokeLinecap="round"
+          />
+          {/* Tick marks along the ruler edge */}
+          {ticks.map((_, i) => {
+            const t = i / Math.max(1, ticks.length - 1);
+            const tx = ruler.x1 + (ruler.x2 - ruler.x1) * t;
+            const ty = ruler.y1 + (ruler.y2 - ruler.y1) * t;
+            const nx = -(ruler.y2 - ruler.y1) / lenPct;
+            const ny = (ruler.x2 - ruler.x1) / lenPct;
+            const tickLen = i % 2 === 0 ? ruler.thickness * 0.48 : ruler.thickness * 0.28;
+            return (
+              <line
+                key={i}
+                x1={tx}
+                y1={ty}
+                x2={tx + nx * tickLen}
+                y2={ty + ny * tickLen}
+                stroke={ruler.phase === 'draw' ? '#047857' : '#0369a1'}
+                strokeWidth="0.35"
+              />
+            );
+          })}
+          {/* Live drawn straight line preview snapped onto ruler */}
+          {rulerDraftLine && (
+            <line
+              x1={rulerDraftLine.x1}
+              y1={rulerDraftLine.y1}
+              x2={rulerDraftLine.x2}
+              y2={rulerDraftLine.y2}
+              stroke={sketchColor}
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+          )}
+        </svg>
+
+        {/* Adjust Phase Handles: End A, End B, and Center Move Circle */}
+        {ruler.phase === 'adjust' && (
+          <>
+            <button
+              type="button"
+              aria-label="Adjust ruler start"
+              onPointerDown={(e) =>
+                startDrag(e, {
+                  mode: 'ruler-start',
+                  id: '__ruler__',
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: ruler.x1,
+                  origY: ruler.y1,
+                  origW: lenPct,
+                  origH: ruler.thickness,
+                  origX2: ruler.x2,
+                  origY2: ruler.y2,
+                })
+              }
+              className="absolute z-40 -translate-x-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center touch-none cursor-grab"
+              style={{ left: `${ruler.x1}%`, top: `${ruler.y1}%` }}
+            >
+              <span className="w-4 h-4 rounded-full bg-white border-[2.5px] border-sky-500 shadow-lg" />
+            </button>
+            <button
+              type="button"
+              aria-label="Adjust ruler end"
+              onPointerDown={(e) =>
+                startDrag(e, {
+                  mode: 'ruler-end',
+                  id: '__ruler__',
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: ruler.x1,
+                  origY: ruler.y1,
+                  origW: lenPct,
+                  origH: ruler.thickness,
+                  origX2: ruler.x2,
+                  origY2: ruler.y2,
+                })
+              }
+              className="absolute z-40 -translate-x-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center touch-none cursor-grab"
+              style={{ left: `${ruler.x2}%`, top: `${ruler.y2}%` }}
+            >
+              <span className="w-4 h-4 rounded-full bg-sky-400 border-[2.5px] border-white shadow-lg" />
+            </button>
+            <button
+              type="button"
+              aria-label="Move ruler"
+              onPointerDown={(e) =>
+                startDrag(e, {
+                  mode: 'ruler-move',
+                  id: '__ruler__',
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: ruler.x1,
+                  origY: ruler.y1,
+                  origW: lenPct,
+                  origH: ruler.thickness,
+                  origX2: ruler.x2,
+                  origY2: ruler.y2,
+                })
+              }
+              className="absolute z-40 -translate-x-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center touch-none cursor-move"
+              style={{ left: `${midX}%`, top: `${midY}%` }}
+            >
+              <span className="px-2 py-0.5 rounded-full bg-slate-900/90 border border-sky-400 text-[9px] font-black text-sky-200 shadow-lg whitespace-nowrap">
+                <i className="fa-solid fa-up-down-left-right mr-1" />
+                {Math.round(angleDeg)}°
+              </span>
+            </button>
+          </>
+        )}
+
+        {/* Ruler Action Pill: guides user from Adjust → Tap Empty Space → Pencil → Tick ✓ */}
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-full bg-slate-950/95 border border-emerald-400/60 px-3 py-1.5 shadow-2xl"
+        >
+          {ruler.phase === 'adjust' ? (
+            <>
+              <span className="text-[10.5px] font-extrabold text-sky-200 whitespace-nowrap">
+                Adjust ruler, then tap empty space for pencil
+              </span>
+              <button
+                type="button"
+                onClick={onRulerLockToDraw}
+                className="px-2.5 py-1 rounded-full bg-blue-600 text-white text-[10px] font-black cursor-pointer whitespace-nowrap"
+              >
+                <i className="fa-solid fa-pencil mr-1" />
+                Pencil
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="text-[10.5px] font-extrabold text-emerald-300 whitespace-nowrap flex items-center gap-1">
+                <i className="fa-solid fa-pencil" />
+                <span>Draw along ruler</span>
+              </span>
+              <button
+                type="button"
+                onClick={onRulerConfirmLine}
+                aria-label="Finish ruler line"
+                className="w-7 h-7 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black flex items-center justify-center cursor-pointer shadow"
+              >
+                <i className="fa-solid fa-check text-xs" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onRulerCancel}
+            aria-label="Remove ruler"
+            className="w-7 h-7 rounded-full bg-white/10 hover:bg-rose-500 text-white flex items-center justify-center cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark text-xs" />
+          </button>
+        </div>
+      </>
     );
   };
 
@@ -581,14 +961,36 @@ export default function CollabCanvasStage({
       onPointerUp={handlePointerUpStage}
       onPointerCancel={handlePointerUpStage}
       onDoubleClick={(e) => {
-        if (e.target === e.currentTarget) onDoubleTapEmpty(e.clientX, e.clientY);
+        if (e.target === e.currentTarget && !pendingInsert && !ruler) {
+          onDoubleTapEmpty(e.clientX, e.clientY);
+        }
       }}
-      className={`relative w-full overflow-hidden rounded-2xl shadow-2xl border border-white/15 select-none ${
-        sketchMode ? 'cursor-crosshair touch-none' : ''
-      } ${isVersus ? 'h-full min-h-[250px]' : 'aspect-[16/10] max-h-[48dvh]'}`}
+      className={`relative w-full overflow-hidden rounded-2xl shadow-2xl border select-none ${
+        pendingInsert
+          ? 'border-sky-400 ring-2 ring-sky-400/50 cursor-copy touch-none'
+          : typeMode
+          ? 'border-sky-400 ring-2 ring-sky-400/40 cursor-text'
+          : sketchMode || ruler?.phase === 'draw'
+          ? 'border-emerald-400/70 cursor-crosshair touch-none'
+          : 'border-white/15'
+      } ${isVersus ? 'h-full min-h-[250px]' : 'aspect-[16/10] max-h-[49dvh]'}`}
       style={{ background: theme.bg }}
     >
       {showGrid && <div className="absolute inset-0 pointer-events-none" style={gridStyle} />}
+
+      {/* Tap-to-Place hint banner */}
+      {pendingInsert && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-blue-600 text-white text-[10.5px] font-black shadow-lg pointer-events-none whitespace-nowrap">
+          Tap anywhere on canvas to place {pendingLabel || 'object'}
+        </div>
+      )}
+
+      {/* Type-Anywhere hint banner */}
+      {typeMode && !typingDraft && !pendingInsert && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-sky-600 text-white text-[10.5px] font-black shadow-lg pointer-events-none whitespace-nowrap">
+          Tap anywhere to place cursor &amp; type
+        </div>
+      )}
 
       {/* Versus corner badge */}
       {isVersus && (
@@ -604,7 +1006,7 @@ export default function CollabCanvasStage({
         </div>
       )}
 
-      {/* Freehand SVG Sketch layer with tap-to-select hit strokes */}
+      {/* Freehand SVG Sketch layer */}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-10">
         {sketchElements.map((s) => {
           const ptsStr = (s.pathPoints || []).map((p) => `${p.x},${p.y}`).join(' ');
@@ -618,17 +1020,23 @@ export default function CollabCanvasStage({
                 strokeLinejoin="round"
                 points={ptsStr}
               />
-              {!sketchMode && (
+              {!sketchMode && !pendingInsert && !ruler && (
                 <polyline
                   fill="none"
                   stroke="transparent"
-                  strokeWidth={Math.max(5, (s.strokeWidth || 1) + 4)}
+                  strokeWidth={Math.max(11, (s.strokeWidth || 1) + 9)}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   points={ptsStr}
                   style={{ pointerEvents: 'stroke', cursor: 'move' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectElement(s.id, true);
+                  }}
                   onPointerDown={(e) => {
-                    onSelectElement(s.id);
+                    e.stopPropagation();
+                    // Re-tapping a drawn sketch opens Edit / Clone / Move / Delete options
+                    onSelectElement(s.id, true);
                     const box = getSketchBox(s.pathPoints || []);
                     if (!checkDoubleTap(s.id, 'Sketch', e.clientX, e.clientY)) {
                       startDrag(e, {
@@ -669,14 +1077,19 @@ export default function CollabCanvasStage({
         <button
           type="button"
           onClick={(e) => {
+            if (pendingInsert) {
+              const pt = getRelPct(e.clientX, e.clientY);
+              onPlacePending(pt.x, pt.y);
+              return;
+            }
+            if (ruler && ruler.phase === 'adjust') {
+              onRulerLockToDraw();
+              return;
+            }
             e.stopPropagation();
             if (!checkDoubleTap('__title__', 'Slide Title', e.clientX, e.clientY)) {
               onTapTitle();
             }
-          }}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            onDoubleTapObject('__title__', 'Slide Title', e.clientX, e.clientY);
           }}
           className={`pointer-events-auto w-full px-3 py-1.5 rounded-lg border border-dashed text-center font-black leading-tight cursor-pointer transition-colors ${
             selectedId === '__title__' ? 'border-blue-500 ring-2 ring-blue-500/30' : 'border-slate-400/45 hover:border-blue-400'
@@ -689,14 +1102,19 @@ export default function CollabCanvasStage({
         <button
           type="button"
           onClick={(e) => {
+            if (pendingInsert) {
+              const pt = getRelPct(e.clientX, e.clientY);
+              onPlacePending(pt.x, pt.y);
+              return;
+            }
+            if (ruler && ruler.phase === 'adjust') {
+              onRulerLockToDraw();
+              return;
+            }
             e.stopPropagation();
             if (!checkDoubleTap('__subtitle__', 'Subtitle', e.clientX, e.clientY)) {
               onTapSubtitle();
             }
-          }}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            onDoubleTapObject('__subtitle__', 'Subtitle', e.clientX, e.clientY);
           }}
           className={`pointer-events-auto w-[86%] px-2.5 py-1 rounded-lg border border-dashed text-center font-semibold leading-tight cursor-pointer transition-colors ${
             selectedId === '__subtitle__' ? 'border-blue-500 ring-2 ring-blue-500/30' : 'border-slate-400/35 hover:border-blue-400'
@@ -707,7 +1125,7 @@ export default function CollabCanvasStage({
         </button>
       </div>
 
-      {/* Dedicated Vector Lines & Arrows Layer (drag body to move, drag ends to resize/rotate!) */}
+      {/* Dedicated Vector Lines & Arrows Layer */}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-20">
         {lineElements.map((el) => {
           const { x1, y1, x2, y2 } = getLineEndpoints(el);
@@ -748,18 +1166,24 @@ export default function CollabCanvasStage({
               {showArrow && (
                 <polygon points={`${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}`} fill={col} />
               )}
-              {!sketchMode && (
+              {!sketchMode && !pendingInsert && !ruler && (
                 <line
                   x1={x1}
                   y1={y1}
                   x2={x2}
                   y2={y2}
                   stroke="transparent"
-                  strokeWidth="7"
+                  strokeWidth="13"
                   strokeLinecap="round"
                   style={{ pointerEvents: 'stroke', cursor: 'move' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectElement(el.id, true);
+                  }}
                   onPointerDown={(e) => {
-                    onSelectElement(el.id);
+                    e.stopPropagation();
+                    // Tapping an existing drawn line opens its options (Edit / Clone / Move / Delete)!
+                    onSelectElement(el.id, true);
                     if (!checkDoubleTap(el.id, el.shapeType === 'arrow' ? 'Arrow' : 'Line', e.clientX, e.clientY)) {
                       startDrag(e, {
                         mode: 'line-move',
@@ -782,9 +1206,11 @@ export default function CollabCanvasStage({
         })}
       </svg>
 
-      {/* Selected Line / Arrow Interactive Endpoint Handles (HTML circles so they stay perfectly round & finger-friendly!) */}
+      {/* Selected Line / Arrow Interactive Endpoint Handles + Center Move */}
       {selectedEl && isLineElement(selectedEl) && (() => {
         const { x1, y1, x2, y2 } = getLineEndpoints(selectedEl);
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
         return (
           <>
             <button
@@ -808,6 +1234,28 @@ export default function CollabCanvasStage({
               style={{ left: `${x1}%`, top: `${y1}%` }}
             >
               <span className="w-3.5 h-3.5 rounded-full bg-white border-[2.5px] border-blue-600 shadow-md" />
+            </button>
+            <button
+              type="button"
+              aria-label="Move line center"
+              onPointerDown={(e) =>
+                startDrag(e, {
+                  mode: 'line-move',
+                  id: selectedEl.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: x1,
+                  origY: y1,
+                  origW: Math.abs(x2 - x1),
+                  origH: Math.abs(y2 - y1),
+                  origX2: x2,
+                  origY2: y2,
+                })
+              }
+              className="absolute z-30 -translate-x-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center touch-none cursor-move"
+              style={{ left: `${mx}%`, top: `${my}%` }}
+            >
+              <span className="w-3 h-3 rounded-full bg-amber-400 border-2 border-slate-900 shadow" />
             </button>
             <button
               type="button"
@@ -835,7 +1283,7 @@ export default function CollabCanvasStage({
         );
       })()}
 
-      {/* Selected Sketch Bounding Box + 8 Resize Handles */}
+      {/* Selected Sketch Bounding Box + 8 Adjust Handles + Center Move */}
       {selectedEl && selectedEl.kind === 'sketch' && selectedEl.pathPoints?.length && (() => {
         const box = getSketchBox(selectedEl.pathPoints);
         return (
@@ -859,6 +1307,8 @@ export default function CollabCanvasStage({
             className="absolute z-30 border-2 border-dashed border-blue-500 rounded-lg cursor-move touch-none"
             style={{ left: `${box.minX}%`, top: `${box.minY}%`, width: `${box.w}%`, height: `${box.h}%` }}
           >
+            {/* Center Move Circle */}
+            <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-amber-400/90 border-2 border-slate-900 shadow" />
             {HANDLE_DEFS.map((h) => (
               <button
                 key={h.id}
@@ -899,7 +1349,7 @@ export default function CollabCanvasStage({
         );
       })()}
 
-      {/* Draggable & 8-Point Resizable Box Elements (Text, Red Notes, Shapes, Charts, Photos, Icons) */}
+      {/* Box Elements (Hollow Shapes, Text, Red Notes, Charts, Photos, Icons) */}
       {boxElements.map((el) => {
         const selected = selectedId === el.id;
         const boxH = defaultBoxHeight(el);
@@ -907,8 +1357,21 @@ export default function CollabCanvasStage({
           <div
             key={el.id}
             onPointerDown={(e) => {
+              if (pendingInsert) {
+                const pt = getRelPct(e.clientX, e.clientY);
+                onPlacePending(pt.x, pt.y);
+                return;
+              }
+              if (ruler && ruler.phase === 'adjust') {
+                onRulerLockToDraw();
+                return;
+              }
               if (sketchMode) return;
-              onSelectElement(el.id);
+              // Already-inserted object tapped again → show options (Edit, Clone, Move, Delete)!
+              const isFreshAdjusting = selected && !showOptions;
+              if (!isFreshAdjusting) {
+                onSelectElement(el.id, true);
+              }
               const didDouble = checkDoubleTap(el.id, el.kind.replace('_', ' '), e.clientX, e.clientY);
               if (!didDouble) {
                 startDrag(e, {
@@ -926,12 +1389,13 @@ export default function CollabCanvasStage({
               }
             }}
             onDoubleClick={(e) => {
+              if (pendingInsert || ruler) return;
               e.stopPropagation();
-              onSelectElement(el.id);
+              onSelectElement(el.id, true);
               onDoubleTapObject(el.id, el.kind.replace('_', ' '), e.clientX, e.clientY);
             }}
             className={`absolute z-20 cursor-move touch-none ${
-              selected ? 'z-30 ring-2 ring-blue-500 rounded-lg' : ''
+              selected ? 'z-30 ring-2 ring-blue-500/80 rounded-lg' : ''
             }`}
             style={{
               left: `${el.x}%`,
@@ -942,18 +1406,16 @@ export default function CollabCanvasStage({
           >
             {renderElementContent(el)}
 
-            {/* 4 Corners (scale from opposite corner) + 4 Sides (shrink/grow one side only!) */}
-            {selected &&
-              HANDLE_DEFS.map((h) => (
+            {/* Center Circle MOVE Dot + 8 Corner/Side ADJUST Handles (matching handwritten sketch!) */}
+            {selected && (
+              <>
                 <button
-                  key={h.id}
                   type="button"
-                  aria-label={`Resize ${h.id}`}
+                  aria-label="Move object from center"
                   onPointerDown={(e) =>
                     startDrag(e, {
-                      mode: 'resize',
+                      mode: 'move',
                       id: el.id,
-                      handle: h.id,
                       startX: e.clientX,
                       startY: e.clientY,
                       origX: el.x,
@@ -964,26 +1426,105 @@ export default function CollabCanvasStage({
                       origY2: 0,
                     })
                   }
-                  className={`absolute ${h.posClass} z-30 w-6 h-6 flex items-center justify-center touch-none`}
-                  style={{ cursor: h.cursor }}
+                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-7 h-7 flex items-center justify-center touch-none cursor-move"
                 >
-                  <span
-                    className={
-                      h.isCorner
-                        ? 'w-3 h-3 rounded-full bg-white border-2 border-blue-600 shadow-md'
-                        : h.id === 'n' || h.id === 's'
-                        ? 'w-4 h-1.5 rounded-full bg-blue-600 border border-white shadow-md'
-                        : 'w-1.5 h-4 rounded-full bg-blue-600 border border-white shadow-md'
-                    }
-                  />
+                  <span className="w-3.5 h-3.5 rounded-full bg-amber-400 border-2 border-slate-900 shadow-md" />
                 </button>
-              ))}
+                {HANDLE_DEFS.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    aria-label={`Resize ${h.id}`}
+                    onPointerDown={(e) =>
+                      startDrag(e, {
+                        mode: 'resize',
+                        id: el.id,
+                        handle: h.id,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origX: el.x,
+                        origY: el.y,
+                        origW: el.w,
+                        origH: boxH,
+                        origX2: 0,
+                        origY2: 0,
+                      })
+                    }
+                    className={`absolute ${h.posClass} z-30 w-6 h-6 flex items-center justify-center touch-none`}
+                    style={{ cursor: h.cursor }}
+                  >
+                    <span
+                      className={
+                        h.isCorner
+                          ? 'w-3 h-3 rounded-full bg-white border-2 border-blue-600 shadow-md'
+                          : h.id === 'n' || h.id === 's'
+                          ? 'w-4 h-1.5 rounded-full bg-blue-600 border border-white shadow-md'
+                          : 'w-1.5 h-4 rounded-full bg-blue-600 border border-white shadow-md'
+                      }
+                    />
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         );
       })}
 
-      {/* Floating Edit / Duplicate / Delete Toolbar for Selected Object */}
-      {selectedEl && !sketchMode && renderFloatingToolbar(selectedEl)}
+      {/* Live Tap-Anywhere Text Cursor Box */}
+      {typingDraft && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute z-50 flex flex-col gap-1"
+          style={{
+            left: `${Math.min(72, Math.max(2, typingDraft.x))}%`,
+            top: `${Math.min(76, Math.max(4, typingDraft.y))}%`,
+            width: '44%',
+            minWidth: '130px',
+            maxWidth: '280px',
+          }}
+        >
+          <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              onClick={onTypingDraftCommit}
+              className="px-2 py-0.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[9.5px] font-black shadow cursor-pointer"
+            >
+              Done
+            </button>
+            <button
+              type="button"
+              onClick={onTypingDraftCancel}
+              aria-label="Cancel typing"
+              className="px-1.5 py-0.5 rounded-full bg-slate-900/90 hover:bg-rose-600 text-white text-[9.5px] font-black shadow cursor-pointer"
+            >
+              <i className="fa-solid fa-xmark" />
+            </button>
+          </div>
+          <textarea
+            ref={typingInputRef}
+            autoFocus
+            rows={2}
+            value={typingDraft.text}
+            onChange={(e) => onTypingDraftChange?.(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onTypingDraftCancel?.();
+            }}
+            placeholder="Type here…"
+            className="w-full rounded-lg border-2 border-sky-500 bg-white/85 px-2 py-1 text-left font-semibold leading-tight outline-none shadow-lg resize-none select-text caret-blue-600"
+            style={{
+              color: typingDraft.color || '#0f172a',
+              fontSize: typingDraft.fontSize || 13,
+            }}
+          />
+        </div>
+      )}
+
+      {/* Drafting Ruler */}
+      {renderRuler()}
+
+      {/* Options Bar (ONLY shown after user re-taps an ALREADY-INSERTED object!) */}
+      {selectedEl && showOptions && !sketchMode && !ruler && !pendingInsert && !typingDraft && renderFloatingToolbar(selectedEl)}
     </div>
   );
 
@@ -1054,7 +1595,7 @@ export default function CollabCanvasStage({
             <i className="fa-solid fa-people-arrows text-xl mb-1.5 text-slate-400" />
             <div className="text-[10.5px] font-bold">Partner&apos;s Live Canvas</div>
             <div className="text-[9.5px] leading-snug mt-0.5">
-              Share your invite code so a teammate can design side-by-side here.
+              Share your invite code or wait for opponent to accept.
             </div>
           </div>
         ) : (

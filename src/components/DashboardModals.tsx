@@ -14,6 +14,7 @@ import {
   CallSession,
   CollectionDocument,
   CompanyInfo,
+  CompanyPostDraft,
   CompanyWorkspace,
   ContactEntry,
   DocBlock,
@@ -45,6 +46,11 @@ import WorkspaceStudioNew from './workspace/WorkspaceStudioNew';
 import SageDeviceStorageCard from './SageDeviceStorageCard';
 import UserManualHub from './UserManualHub';
 import SettingsDarkView from './SettingsDarkView';
+import CompanyPostsHub from './CompanyPostsHub';
+import MeetingsHub from './meetings/MeetingsHub';
+import ExcelStudio from './ExcelStudio';
+import ConfirmDeleteModal from './ConfirmDeleteModal';
+import { saveFileToSageConnect, sanitizeFileName } from '../services/deviceFolderStorage';
 
 interface DashboardModalsProps {
   activeModal: ActiveModalType;
@@ -63,7 +69,6 @@ interface DashboardModalsProps {
   workspace: CompanyWorkspace;
   updateWorkspace: (updater: (prev: CompanyWorkspace) => CompanyWorkspace) => void;
   onRefreshWorkspace: () => Promise<void>;
-  onOpenCollections: (docId?: string, trigger?: 'excel' | 'chart' | 'calendar' | null) => void;
   onCreateDoc: (title?: string, initialHtml?: string, initialBlocks?: DocBlock[]) => CollectionDocument;
   onSignOut: () => void;
   prefs: MemberPreferences;
@@ -109,11 +114,14 @@ const MODAL_TITLES: Record<Exclude<ActiveModalType, null>, string> = {
   files: 'My Files',
   guide: 'User Guide',
   binance: 'Finance & Capital',
-  broadcast: 'Broadcast',
+  broadcast: 'Company Posts',
+  posts: 'Company Posts',
   notifications: 'Notifications',
   profile: 'My Profile',
   settings: 'Settings',
   workspace: 'Workspace Studio',
+  meetings: 'Meetings & Governance',
+  excel: 'Excel Studio',
 };
 
 const AVATAR_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#0f172a'];
@@ -135,7 +143,6 @@ export default function DashboardModals({
   workspace,
   updateWorkspace,
   onRefreshWorkspace,
-  onOpenCollections,
   onCreateDoc,
   onSignOut,
   prefs,
@@ -170,6 +177,10 @@ export default function DashboardModals({
     }
   });
   const [sageInput, setSageInput] = useState('');
+  const [postDraft, setPostDraft] = useState<CompanyPostDraft | null>(null);
+  const [excelInitialDocId, setExcelInitialDocId] = useState<string | null>(null);
+  const [fileDeleteTarget, setFileDeleteTarget] = useState<CollectionDocument | null>(null);
+  const [fileToast, setFileToast] = useState<string | null>(null);
   const [sageLoading, setSageLoading] = useState(false);
   const [sageError, setSageError] = useState<string | null>(null);
   const [sageImageMode, setSageImageMode] = useState(false);
@@ -819,6 +830,8 @@ export default function DashboardModals({
     activeModal === 'tasks' ||
     activeModal === 'sage' ||
     activeModal === 'workspace' ||
+    activeModal === 'meetings' ||
+    activeModal === 'excel' ||
     activeModal === 'settings' ||
     activeModal === 'guide';
 
@@ -874,6 +887,57 @@ export default function DashboardModals({
             getToken={getToken}
             onBack={onClose}
             onOpenNotifications={() => onOpenModal('notifications')}
+            onPostToCompany={(draft) => {
+              setPostDraft(draft);
+              onOpenModal('posts');
+            }}
+          />
+        )}
+
+        {/* MEETINGS & GOVERNANCE (Code Rules, Role Wheels, Agenda/Attendance/Discussion/Proposals/Overall) */}
+        {activeModal === 'meetings' && (
+          <MeetingsHub
+            company={company}
+            currentMember={currentMember}
+            members={members}
+            soundEnabled={prefs.soundEnabled}
+            getToken={getToken}
+            onBack={onClose}
+            onPostToCompany={(draft) => {
+              setPostDraft(draft);
+              onOpenModal('posts');
+            }}
+          />
+        )}
+
+        {/* STANDALONE EXCEL STUDIO (Ask Rows & Columns → Create Excel → Math Formulas, Extract Table, Download & Delete) */}
+        {activeModal === 'excel' && (
+          <ExcelStudio
+            documents={workspace.documents}
+            initialDocId={excelInitialDocId}
+            soundEnabled={prefs.soundEnabled}
+            onCreateDoc={onCreateDoc}
+            onUpdateDoc={(updated) => {
+              updateWorkspace((w) => ({
+                ...w,
+                documents: w.documents.map((d) => (d.id === updated.id ? updated : d)),
+              }));
+            }}
+            onDeleteDoc={(docId) => {
+              updateWorkspace((w) => ({
+                ...w,
+                documents: w.documents.filter((d) => d.id !== docId),
+              }));
+              setExcelInitialDocId((prev) => (prev === docId ? null : prev));
+            }}
+            onPostToCompany={(draft) => {
+              setPostDraft(draft);
+              onOpenModal('posts');
+            }}
+            onBack={() => {
+              setExcelInitialDocId(null);
+              onClose();
+            }}
           />
         )}
 
@@ -902,12 +966,11 @@ export default function DashboardModals({
               }
               onListenMessage={(idx, text) => void handleListenSageMessage(idx, text)}
               onSaveToDoc={(text) => {
-                const doc = onCreateDoc(
+                onCreateDoc(
                   `Sage AI Note (${new Date().toLocaleDateString()})`,
                   `<h2>Sage AI Advisory</h2><p>${text.replace(/\n/g, '<br/>')}</p>`
                 );
-                onClose();
-                onOpenCollections(doc.id);
+                onOpenModal('files');
               }}
               onOpenVoiceCall={() => setVoiceCallOpen(true)}
               onBack={onClose}
@@ -949,8 +1012,8 @@ export default function DashboardModals({
                 sheetCurrency: currency,
               };
               const doc = onCreateDoc(title, `<p>${title} exported from Sage Count.</p>`, [block]);
-              onClose();
-              onOpenCollections(doc.id);
+              setExcelInitialDocId(doc.id);
+              onOpenModal('excel');
             }}
           />
         )}
@@ -1009,6 +1072,7 @@ export default function DashboardModals({
               groups={workspace.groups}
               stories={workspace.stories}
               allOrgs={allOrgs}
+              getToken={getToken}
               unreadCount={notifications.filter((n) => !n.read).length}
               onRefresh={onRefreshWorkspace}
               prefs={prefs}
@@ -2100,16 +2164,15 @@ export default function DashboardModals({
               <button
                 type="button"
                 onClick={() => {
-                  const doc = onCreateDoc(
+                  onCreateDoc(
                     noteTitle.trim() || 'Quick Note',
                     `<h2>${noteTitle.trim() || 'Quick Note'}</h2><p>${noteBody.trim().replace(/\n/g, '<br/>')}</p>`
                   );
-                  onClose();
-                  onOpenCollections(doc.id);
+                  onOpenModal('files');
                 }}
                 className="flex-1 bg-slate-900 text-white text-xs font-bold py-2.5 rounded-xl cursor-pointer"
               >
-                Open in Collections
+                Save &amp; View Files
               </button>
             </div>
           </div>
@@ -2231,18 +2294,18 @@ export default function DashboardModals({
             </div>
             <div className="bg-blue-50 border border-blue-200 p-3.5 rounded-2xl flex items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-extrabold text-blue-900">Widget Calendar Block</div>
-                <div className="text-[11px] text-blue-700">Embed inside Collections Document</div>
+                <div className="text-xs font-extrabold text-blue-900">Excel Spreadsheet Planner</div>
+                <div className="text-[11px] text-blue-700">Create rows &amp; columns with formulas</div>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
-                  onOpenCollections(undefined, 'calendar');
+                  setExcelInitialDocId(null);
+                  onOpenModal('excel');
                 }}
                 className="bg-blue-600 text-white text-xs font-bold px-3 py-2 rounded-xl cursor-pointer shrink-0"
               >
-                Embed Doc
+                New Excel
               </button>
             </div>
           </div>
@@ -2252,23 +2315,28 @@ export default function DashboardModals({
         {activeModal === 'charts' && (
           <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl text-center space-y-2">
             <i className="fa-solid fa-chart-pie text-3xl text-emerald-600" />
-            <div className="text-xs font-extrabold text-emerald-900">Chart.js Visual Builder</div>
+            <div className="text-xs font-extrabold text-emerald-900">Interactive Charts Builder</div>
+            <p className="text-[11px] text-emerald-700">
+              Design bar, line, and pie charts inside the Workspace Studio canvas.
+            </p>
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                onOpenCollections(undefined, 'chart');
-              }}
+              onClick={() => onOpenModal('workspace')}
               className="w-full bg-emerald-600 text-white text-xs font-bold py-2.5 rounded-xl cursor-pointer"
             >
-              Create Chart in Collections
+              Open Workspace Studio
             </button>
           </div>
         )}
 
-        {/* FILES */}
+        {/* FILES — Device Backup, Excel Studio & Workspace Studio launchers + full file list with Open / Download / Delete */}
         {activeModal === 'files' && (
           <div className="space-y-3">
+            {fileToast && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold px-3 py-2 rounded-xl">
+                {fileToast}
+              </div>
+            )}
             <SageDeviceStorageCard
               companyName={company.name}
               getBackupPayload={() => ({ company, members, workspace })}
@@ -2279,51 +2347,142 @@ export default function DashboardModals({
                 }
               }}
             />
-            <button
-              type="button"
-              onClick={() => {
-                const doc = onCreateDoc(`Document ${workspace.documents.length + 1}`);
-                onClose();
-                onOpenCollections(doc.id);
-              }}
-              className="w-full bg-blue-600 text-white text-xs font-bold py-2.5 rounded-xl cursor-pointer"
-            >
-              + Create New Document
-            </button>
-            {workspace.documents.map((doc) => (
-              <div key={doc.id} className="bg-white p-3.5 rounded-2xl border border-slate-200 flex justify-between items-center gap-2">
-                <div>
-                  <div className="text-xs font-extrabold text-slate-900">{doc.title}</div>
-                  <div className="text-[10px] text-slate-500">
-                    {doc.blocks.length} widgets · {new Date(doc.updatedAt).toLocaleDateString()}
-                  </div>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenCollections(doc.id);
-                    }}
-                    className="bg-blue-50 text-blue-700 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                  >
-                    Open
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateWorkspace((w) => ({
-                        ...w,
-                        documents: w.documents.filter((d) => d.id !== doc.id),
-                      }))
-                    }
-                    className="bg-rose-50 text-rose-600 text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
-                  >
-                    Delete
-                  </button>
-                </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenModal('workspace')}
+                className="bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black py-3 px-2 rounded-2xl shadow-md shadow-emerald-500/20 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <i className="fa-solid fa-layer-group" />
+                <span>Workspace Studio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExcelInitialDocId(null);
+                  onOpenModal('excel');
+                }}
+                className="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white text-xs font-black py-3 px-2 rounded-2xl shadow-md shadow-sky-500/20 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <i className="fa-solid fa-table-cells" />
+                <span>New Excel Sheet</span>
+              </button>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-black uppercase tracking-wider text-slate-500 px-1">
+                Saved Files &amp; Spreadsheets ({workspace.documents.length})
               </div>
-            ))}
+              {workspace.documents.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 text-center text-xs text-slate-500">
+                  No saved files or spreadsheets yet. Tap <strong>New Excel Sheet</strong> or save a note from Sage AI.
+                </div>
+              ) : (
+                workspace.documents.map((doc) => {
+                  const isExcel = doc.blocks.some((b) => b.type === 'excel');
+                  return (
+                    <div
+                      key={doc.id}
+                      className="bg-white p-3.5 rounded-2xl border border-slate-200 flex flex-col gap-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                              isExcel ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-blue-600'
+                            }`}
+                          >
+                            <i className={`fa-solid ${isExcel ? 'fa-file-excel' : 'fa-file-lines'} text-sm`} />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">{doc.title}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {isExcel ? 'Excel spreadsheet' : 'Saved note'} · {new Date(doc.updatedAt).toLocaleDateString()}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 justify-end">
+                        {isExcel && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExcelInitialDocId(doc.id);
+                              onOpenModal('excel');
+                            }}
+                            className="bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center gap-1"
+                          >
+                            <i className="fa-solid fa-folder-open text-[10px]" />
+                            <span>Open</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const plain = doc.contentHtml
+                              ? doc.contentHtml.replace(/<[^>]+>/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+                              : '';
+                            const excelBlock = doc.blocks.find((b) => b.type === 'excel' && b.sheetData);
+                            const content = excelBlock?.sheetData
+                              ? excelBlock.sheetData
+                                  .map((row) =>
+                                    row
+                                      .map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`)
+                                      .join(',')
+                                  )
+                                  .join('\n')
+                              : plain || doc.title;
+                            const ext = isExcel ? 'csv' : 'txt';
+                            const mime = isExcel ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8';
+                            void saveFileToSageConnect({
+                              subfolder: 'Documents',
+                              filename: `${sanitizeFileName(doc.title)}.${ext}`,
+                              content,
+                              mimeType: mime,
+                              fallbackDownload: true,
+                            }).then((res) => {
+                              setFileToast(res.message);
+                              window.setTimeout(() => setFileToast(null), 3000);
+                            });
+                          }}
+                          className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center gap-1"
+                        >
+                          <i className="fa-solid fa-download text-[10px]" />
+                          <span>Download</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFileDeleteTarget(doc)}
+                          className="bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center gap-1"
+                        >
+                          <i className="fa-solid fa-trash text-[10px]" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <ConfirmDeleteModal
+              open={Boolean(fileDeleteTarget)}
+              title={`Delete "${fileDeleteTarget?.title || 'file'}"?`}
+              message="This saved file will be permanently removed from your workspace."
+              onCancel={() => setFileDeleteTarget(null)}
+              onConfirm={() => {
+                if (fileDeleteTarget) {
+                  const id = fileDeleteTarget.id;
+                  updateWorkspace((w) => ({
+                    ...w,
+                    documents: w.documents.filter((d) => d.id !== id),
+                  }));
+                  setFileDeleteTarget(null);
+                  setFileToast('File deleted.');
+                  window.setTimeout(() => setFileToast(null), 2500);
+                }
+              }}
+            />
           </div>
         )}
 
@@ -2358,17 +2517,16 @@ export default function DashboardModals({
           />
         )}
 
-        {/* BROADCAST (waiting for user instructions) */}
-        {activeModal === 'broadcast' && (
-          <div className="min-h-[55vh] flex flex-col items-center justify-center text-center px-6 py-10 space-y-3">
-            <div className="w-16 h-16 rounded-2xl bg-violet-50 text-violet-600 flex items-center justify-center text-2xl">
-              <i className="fa-solid fa-tower-broadcast" />
-            </div>
-            <h4 className="text-base font-extrabold text-slate-900">Broadcast</h4>
-            <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
-              This section is ready. Share what you want Broadcast to do and it will be added here.
-            </p>
-          </div>
+        {/* COMPANY POSTS FEED (same-company sharing, like ONCE per user, comments) */}
+        {(activeModal === 'posts' || activeModal === 'broadcast') && (
+          <CompanyPostsHub
+            company={company}
+            currentMember={currentMember}
+            soundEnabled={prefs.soundEnabled}
+            getToken={getToken}
+            initialDraft={postDraft}
+            onClearInitialDraft={() => setPostDraft(null)}
+          />
         )}
       </div>
     </div>

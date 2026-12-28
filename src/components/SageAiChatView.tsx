@@ -483,8 +483,49 @@ export default function SageAiChatView({
                 className={`flex flex-col ${entry.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 {entry.role === 'user' ? (
-                  <div className="max-w-[86%] rounded-3xl bg-[#222226] text-white px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words select-text">
-                    {entry.text}
+                  <div className="max-w-[86%] flex flex-col items-end gap-1">
+                    <div className="w-full rounded-3xl bg-[#222226] text-white px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words select-text">
+                      {entry.text}
+                    </div>
+                    <div className="flex items-center gap-3 pr-2 text-zinc-400">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(idx, entry.text)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold hover:text-white cursor-pointer"
+                      >
+                        <i className={`fa-regular ${copiedIdx === idx ? 'fa-circle-check text-emerald-400' : 'fa-copy'}`} />
+                        <span>{copiedIdx === idx ? 'Copied' : 'Copy'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeInput(entry.text);
+                          inputRef.current?.focus();
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold hover:text-white cursor-pointer"
+                      >
+                        <i className="fa-solid fa-pen text-[9.5px]" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDelete({
+                            title: 'Delete your message?',
+                            message: 'This message you wrote will be removed from this Sage AI chat.',
+                            onConfirm: () => {
+                              onDeleteMessage(idx);
+                              setConfirmDelete(null);
+                            },
+                          })
+                        }
+                        aria-label="Delete your message"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold hover:text-rose-400 cursor-pointer"
+                      >
+                        <i className="fa-regular fa-trash-can" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="w-full space-y-2.5">
@@ -606,7 +647,7 @@ export default function SageAiChatView({
                     )}
 
                     {/* Text Action Row */}
-                    {entry.text && !entry.imageUrl && !loading && (
+                    {entry.text && !entry.imageUrl && (
                       <div className="flex flex-wrap items-center gap-3 pl-9 text-zinc-400">
                         <button
                           type="button"
@@ -963,18 +1004,40 @@ export default function SageAiChatView({
                   </div>
                   <div className="max-h-[42dvh] overflow-y-auto space-y-1">
                     {messages
-                      .filter((m) => m.role === 'user')
-                      .slice(-8)
+                      .map((m, origIdx) => ({ m, origIdx }))
+                      .filter(({ m }) => m.role === 'user')
+                      .slice(-12)
                       .reverse()
-                      .map((m, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          onClick={() => setDrawerOpen(false)}
-                          className="w-full text-left px-3 py-2 rounded-xl hover:bg-white/[0.06] text-xs text-zinc-300 truncate cursor-pointer"
+                      .map(({ m, origIdx }) => (
+                        <div
+                          key={origIdx}
+                          className="flex items-center gap-1.5 rounded-xl hover:bg-white/[0.06] pr-1.5"
                         >
-                          {m.text}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setDrawerOpen(false)}
+                            className="flex-1 min-w-0 text-left px-3 py-2 text-xs text-zinc-300 truncate cursor-pointer"
+                          >
+                            {m.text}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete written message"
+                            onClick={() => {
+                              setConfirmDelete({
+                                title: 'Delete your message?',
+                                message: 'This message will be permanently removed from this chat.',
+                                onConfirm: () => {
+                                  onDeleteMessage(origIdx);
+                                  setConfirmDelete(null);
+                                },
+                              });
+                            }}
+                            className="w-7 h-7 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <i className="fa-regular fa-trash-can text-[11px]" />
+                          </button>
+                        </div>
                       ))}
                   </div>
                 </div>

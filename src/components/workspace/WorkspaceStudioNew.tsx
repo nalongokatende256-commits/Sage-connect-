@@ -12,7 +12,9 @@ import WorkspaceSetupScreen from './WorkspaceSetupScreen';
 import CollabCanvasStage, { MiniSvgChart } from './CollabCanvasStage';
 import {
   CanvasElement,
+  CanvasRulerState,
   CanvasType,
+  CollabProposal,
   CollabRoom,
   CollabRoomSummary,
   createBlankSlide,
@@ -39,6 +41,12 @@ interface WorkspaceStudioNewProps {
   getToken: () => Promise<string | null>;
   onBack: () => void;
   onOpenNotifications?: () => void;
+  onPostToCompany?: (draft: {
+    title: string;
+    body: string;
+    category: 'workspace';
+    attachmentLabel: string;
+  }) => void;
 }
 
 type StudioSheet =
@@ -67,6 +75,7 @@ export default function WorkspaceStudioNew({
   getToken,
   onBack,
   onOpenNotifications,
+  onPostToCompany,
 }: WorkspaceStudioNewProps) {
   const [screen, setScreen] = useState<'setup' | 'studio' | 'present'>('setup');
   const [rooms, setRooms] = useState<CollabRoomSummary[]>([]);
@@ -81,8 +90,31 @@ export default function WorkspaceStudioNew({
   // Slide & Canvas Editing State
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showOptions, setShowOptions] = useState(false);
+  const [pendingInsert, setPendingInsert] = useState<
+    | { kind: 'element'; element: CanvasElement; label: string }
+    | { kind: 'ruler' }
+    | null
+  >(null);
+  const [ruler, setRuler] = useState<CanvasRulerState | null>(null);
+  const [rulerDraftLine, setRulerDraftLine] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [hostRequestsOpen, setHostRequestsOpen] = useState(false);
   const [showGrid, setShowGrid] = useState(false);
   const [sketchMode, setSketchMode] = useState(false);
+  const [typeMode, setTypeMode] = useState(false);
+  const [typingDraft, setTypingDraft] = useState<{
+    id: string | null;
+    x: number;
+    y: number;
+    text: string;
+    color: string;
+    fontSize: number;
+  } | null>(null);
   const [sketchColor, setSketchColor] = useState('#ef4444');
   const [sketchWidth, setSketchWidth] = useState(1.1);
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -115,6 +147,7 @@ export default function WorkspaceStudioNew({
   const [editOpacity, setEditOpacity] = useState(1);
   const [editLineStyle, setEditLineStyle] = useState<'solid' | 'dashed'>('solid');
   const [editArrowHead, setEditArrowHead] = useState(false);
+  const [editFilled, setEditFilled] = useState(false);
   const [editIconClass, setEditIconClass] = useState('fa-star');
 
   // Chart Builder state
@@ -209,7 +242,10 @@ export default function WorkspaceStudioNew({
           prevParticipantCountRef.current = res.room.participants.length;
           setRoom((prev) => {
             if (!prev) return res.room;
-            const isHostHere = prev.hostId === currentMember.id;
+            const isHostHere =
+              res.room.mode === 'solo' ||
+              res.room.isHost === true ||
+              (res.room.isHost !== false && prev.hostId === currentMember.id);
             return {
               ...res.room,
               slides: isHostHere && undoStack.length > 0 ? prev.slides : res.room.slides,
@@ -479,10 +515,16 @@ export default function WorkspaceStudioNew({
   // Slide mutation & sync helpers
   const activeSlide: StudioSlide =
     room?.slides[activeSlideIdx] || createBlankSlide({ title: 'Tap to add title' });
-  const isHost = !room || room.hostId === currentMember.id;
+  const isSolo = room?.mode === 'solo';
+  const isHost =
+    !room ||
+    room.id.startsWith('local_') ||
+    room.mode === 'solo' ||
+    room.isHost === true ||
+    (room.isHost !== false && room.hostId === currentMember.id);
   const pendingProposals = useMemo(
-    () => (room?.proposals || []).filter((p) => p.status === 'pending'),
-    [room?.proposals]
+    () => (isHost && !isSolo ? (room?.proposals || []).filter((p) => p.status === 'pending') : []),
+    [room?.proposals, isHost, isSolo]
   );
 
   const syncSlidesToServer = useCallback(
@@ -537,10 +579,197 @@ export default function WorkspaceStudioNew({
     (el: CanvasElement) => {
       updateActiveSlide({ elements: [...activeSlide.elements, el] });
       setSelectedId(el.id);
+      setShowOptions(false);
       playUiChime(soundEnabled, 700);
     },
     [updateActiveSlide, activeSlide.elements, soundEnabled]
   );
+
+  // Tap-to-place: close picker sheet and wait for user to tap anywhere on canvas
+  const queueInsert = useCallback(
+    (element: CanvasElement, label: string) => {
+      setSketchMode(false);
+      setRuler(null);
+      setRulerDraftLine(null);
+      setSelectedId(null);
+      setShowOptions(false);
+      setPendingInsert({ kind: 'element', element, label });
+      setSheet(null);
+      notify(`Tap anywhere on the canvas to place ${label}`);
+    },
+    [notify]
+  );
+
+  const queueRuler = useCallback(() => {
+    setSketchMode(false);
+    setTypeMode(false);
+    setTypingDraft(null);
+    setSelectedId(null);
+    setShowOptions(false);
+    setRuler(null);
+    setRulerDraftLine(null);
+    setPendingInsert({ kind: 'ruler' });
+    setSheet(null);
+    notify('Tap anywhere on the canvas to place the Ruler');
+  }, [notify]);
+
+  // Tap-anywhere live cursor typing handlers
+  const commitTypingDraft = useCallback(
+    (draftToCommit = typingDraft) => {
+      if (!draftToCommit) return;
+      const clean = draftToCommit.text.trim();
+      setTypingDraft(null);
+      if (!clean) return;
+      if (!isHost) {
+        const newEl: CanvasElement = {
+          id: `el_${Date.now()}`,
+          kind: 'text',
+          x: Math.max(2, Math.min(72, draftToCommit.x)),
+          y: Math.max(4, Math.min(82, draftToCommit.y)),
+          w: 44,
+          h: 14,
+          text: clean,
+          color: draftToCommit.color,
+          fontSize: draftToCommit.fontSize,
+          bold: true,
+        };
+        void submitProposal('add_element', newEl, `Add text "${clean.slice(0, 40)}"`);
+        return;
+      }
+      if (draftToCommit.id) {
+        updateActiveSlide({
+          elements: activeSlide.elements.map((el) =>
+            el.id === draftToCommit.id ? { ...el, text: clean, x: draftToCommit.x, y: draftToCommit.y } : el
+          ),
+        });
+      } else {
+        const newEl: CanvasElement = {
+          id: `el_${Date.now()}`,
+          kind: 'text',
+          x: Math.max(2, Math.min(72, draftToCommit.x)),
+          y: Math.max(4, Math.min(82, draftToCommit.y)),
+          w: Math.min(48, Math.max(24, Math.round(clean.length * 1.4 + 12))),
+          h: Math.max(12, Math.min(34, clean.split('\n').length * 9 + 6)),
+          text: clean,
+          color: draftToCommit.color,
+          fontSize: draftToCommit.fontSize,
+          bold: true,
+        };
+        updateActiveSlide({ elements: [...activeSlide.elements, newEl] });
+      }
+      playUiChime(soundEnabled, 740);
+    },
+    [typingDraft, isHost, updateActiveSlide, activeSlide.elements, soundEnabled]
+  );
+
+  const handleTapToType = useCallback(
+    (xPct: number, yPct: number) => {
+      if (typingDraft && typingDraft.text.trim()) {
+        commitTypingDraft(typingDraft);
+      }
+      const themeText = STUDIO_THEMES[activeSlide.theme]?.text || '#0f172a';
+      setSelectedId(null);
+      setShowOptions(false);
+      setTypingDraft({
+        id: null,
+        x: Math.max(2, Math.min(72, xPct)),
+        y: Math.max(4, Math.min(78, yPct)),
+        text: '',
+        color: themeText,
+        fontSize: 13,
+      });
+    },
+    [typingDraft, commitTypingDraft, activeSlide.theme]
+  );
+
+  const handlePlacePending = useCallback(
+    (xPct: number, yPct: number) => {
+      if (!pendingInsert) return;
+      if (pendingInsert.kind === 'ruler') {
+        const halfLen = 24;
+        const x1 = Math.max(4, Math.min(82, xPct - halfLen));
+        const x2 = Math.max(x1 + 14, Math.min(96, xPct + halfLen));
+        const y = Math.max(10, Math.min(90, yPct));
+        setRuler({ x1, y1: y, x2, y2: y, thickness: 6, phase: 'adjust' });
+        setRulerDraftLine(null);
+        setPendingInsert(null);
+        playUiChime(soundEnabled, 660);
+        notify('Adjust ruler ends, then tap empty space to draw');
+        return;
+      }
+      const tpl = pendingInsert.element;
+      const id = `el_${Date.now()}`;
+      const isLine = tpl.kind === 'shape' && (tpl.shapeType === 'line' || tpl.shapeType === 'arrow');
+      let placed: CanvasElement;
+      if (isLine) {
+        const half = Math.max(14, Math.min(28, (tpl.w || 46) / 2));
+        const x1 = Math.max(4, Math.min(88, xPct - half));
+        const x2 = Math.max(x1 + 8, Math.min(96, xPct + half));
+        const y = Math.max(6, Math.min(94, yPct));
+        placed = { ...tpl, id, x: x1, y, x2, y2: y, w: x2 - x1 };
+      } else {
+        const w = tpl.w || 26;
+        const h = tpl.h || 20;
+        placed = {
+          ...tpl,
+          id,
+          x: Math.max(2, Math.min(96 - w, xPct - w / 2)),
+          y: Math.max(4, Math.min(94 - h, yPct - h / 2)),
+        };
+      }
+      if (!isHost) {
+        const label = pendingInsert.label || 'item';
+        void submitProposal(
+          'add_element',
+          placed,
+          `Add ${label} on Slide ${activeSlideIdx + 1}`
+        );
+        setPendingInsert(null);
+        setSelectedId(null);
+        setShowOptions(false);
+        return;
+      }
+      updateActiveSlide({ elements: [...activeSlide.elements, placed] });
+      setSelectedId(placed.id);
+      setShowOptions(false);
+      setPendingInsert(null);
+      playUiChime(soundEnabled, 700);
+      notify('Drag corners to adjust or center dot to move. Tap empty space when done.');
+    },
+    [pendingInsert, isHost, activeSlideIdx, updateActiveSlide, activeSlide.elements, soundEnabled, notify]
+  );
+
+  const handleRulerConfirmLine = useCallback(() => {
+    if (rulerDraftLine) {
+      const dx = rulerDraftLine.x2 - rulerDraftLine.x1;
+      const dy = rulerDraftLine.y2 - rulerDraftLine.y1;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        const newLine: CanvasElement = {
+          id: `el_${Date.now()}`,
+          kind: 'shape',
+          shapeType: 'line',
+          x: rulerDraftLine.x1,
+          y: rulerDraftLine.y1,
+          x2: rulerDraftLine.x2,
+          y2: rulerDraftLine.y2,
+          w: Math.max(2, len),
+          strokeWidth: 4,
+          color: sketchColor,
+          lineStyle: 'solid',
+          arrowHead: false,
+          filled: false,
+        };
+        updateActiveSlide({ elements: [...activeSlide.elements, newLine] });
+        playUiChime(soundEnabled, 760);
+        notify('Straight line kept! Tap it anytime to edit, move, or delete.');
+      }
+    }
+    setRuler(null);
+    setRulerDraftLine(null);
+    setSelectedId(null);
+    setShowOptions(false);
+  }, [rulerDraftLine, sketchColor, updateActiveSlide, activeSlide.elements, soundEnabled, notify]);
 
   const handleUndo = () => {
     if (!room || undoStack.length === 0) return;
@@ -622,9 +851,27 @@ export default function WorkspaceStudioNew({
       const el = activeSlide.elements.find((x) => x.id === targetId);
       const label = el ? el.kind.replace('_', ' ') : 'item';
       setConfirmDelete({
-        title: 'Are you sure you want to delete?',
-        message: `Remove this ${label} from the slide?`,
+        title: isHost ? 'Are you sure you want to delete?' : 'Request Owner to Delete?',
+        message: isHost
+          ? `Remove this ${label} from the slide?`
+          : `Send a private request to the owner asking to delete this ${label}?`,
         onConfirm: () => {
+          if (!isHost) {
+            void submitProposal(
+              'delete_element',
+              null,
+              `Delete ${label}${el?.text ? ` ("${el.text.slice(0, 32)}")` : ''}`,
+              undefined,
+              targetId
+            );
+            setSelectedId((prev) => (prev === targetId ? null : prev));
+            if (editTargetId === targetId) {
+              setEditTargetId(null);
+              setSheet(null);
+            }
+            setConfirmDelete(null);
+            return;
+          }
           updateActiveSlide({ elements: activeSlide.elements.filter((x) => x.id !== targetId) });
           setSelectedId((prev) => (prev === targetId ? null : prev));
           if (editTargetId === targetId) {
@@ -636,7 +883,7 @@ export default function WorkspaceStudioNew({
         },
       });
     },
-    [activeSlide.elements, updateActiveSlide, editTargetId, notify]
+    [isHost, activeSlide.elements, updateActiveSlide, editTargetId, notify]
   );
 
   const openEditorFor = (field: 'title' | 'subtitle' | 'element', el?: CanvasElement) => {
@@ -662,6 +909,7 @@ export default function WorkspaceStudioNew({
       setEditOpacity(el.opacity ?? 1);
       setEditLineStyle(el.lineStyle || 'solid');
       setEditArrowHead(Boolean(el.arrowHead || el.shapeType === 'arrow'));
+      setEditFilled(Boolean(el.filled));
       setEditIconClass(el.iconClass || 'fa-star');
       if (el.kind === 'chart') {
         setChartKind(el.chartKind || 'bar');
@@ -691,6 +939,7 @@ export default function WorkspaceStudioNew({
           bold: editBold,
           color: editColor,
           opacity: editOpacity,
+          filled: existing.kind === 'red_note' ? editFilled : existing.filled,
         };
         if (existing.kind === 'shape' && (existing.shapeType === 'line' || existing.shapeType === 'arrow')) {
           patch = {
@@ -707,6 +956,7 @@ export default function WorkspaceStudioNew({
             color: editColor,
             bgColor: editColor,
             opacity: editOpacity,
+            filled: editFilled,
           };
         } else if (existing.kind === 'chart') {
           patch = {
@@ -721,6 +971,7 @@ export default function WorkspaceStudioNew({
             iconClass: editIconClass,
             color: editColor,
             opacity: editOpacity,
+            filled: editFilled,
           };
         } else if (existing.kind === 'sketch') {
           patch = {
@@ -730,6 +981,24 @@ export default function WorkspaceStudioNew({
           };
         } else if (existing.kind === 'photo') {
           patch = { opacity: editOpacity, text: editTextVal };
+        }
+        if (!isHost) {
+          const itemLabel = existing.kind.replace('_', ' ');
+          const previewVal =
+            existing.kind === 'chart'
+              ? chartTitle || 'chart'
+              : editTextVal.trim()
+              ? `"${editTextVal.trim().slice(0, 60)}"`
+              : `${itemLabel} style`;
+          void submitProposal(
+            'edit_element',
+            patch,
+            `Change ${itemLabel} to ${previewVal}`,
+            undefined,
+            tid
+          );
+          setSheet(null);
+          return;
         }
         updateActiveSlide({
           elements: activeSlide.elements.map((el) => (el.id === tid ? { ...el, ...patch } : el)),
@@ -742,26 +1011,28 @@ export default function WorkspaceStudioNew({
 
   // Proposals (Accept / Reject by Host!)
   const submitProposal = async (
-    field: 'title' | 'subtitle' | 'body' | 'add_note' | 'theme',
+    field: CollabProposal['field'],
     value: unknown,
     summary: string,
-    customAuthor?: string
+    customAuthor?: string,
+    targetElementId?: string
   ) => {
     if (!room) return;
     if (room.id.startsWith('local_')) {
-      const localProp = {
+      const localProp: CollabProposal = {
         id: `prop_${Date.now()}`,
         slideIdx: activeSlideIdx,
         authorId: currentMember.id,
         authorName: customAuthor?.trim() || currentMember.fullName,
         field,
+        targetElementId,
         summary,
         newValue: value,
-        status: 'pending' as const,
+        status: 'pending',
         createdAt: new Date().toISOString(),
       };
       setRoom((r) => (r ? { ...r, proposals: [localProp, ...r.proposals] } : r));
-      notify('Change request sent to host for approval');
+      notify('Sent to workspace owner for approval');
       return;
     }
     try {
@@ -770,13 +1041,14 @@ export default function WorkspaceStudioNew({
         body: {
           slideIdx: activeSlideIdx,
           field,
+          targetElementId,
           summary,
           newValue: value,
           authorLabel: customAuthor?.trim() || undefined,
         },
       });
       setRoom(res.room);
-      notify('Sent change request for host Accept / Reject');
+      notify('Sent to workspace owner for approval');
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'Could not send request');
     }
@@ -797,8 +1069,17 @@ export default function WorkspaceStudioNew({
           if (prop.field === 'subtitle' && typeof prop.newValue === 'string') s.subtitle = prop.newValue;
           if (prop.field === 'body' && typeof prop.newValue === 'string') s.body = prop.newValue;
           if (prop.field === 'theme' && typeof prop.newValue === 'string') s.theme = prop.newValue as SlideThemeId;
-          if (prop.field === 'add_note' && prop.newValue && typeof prop.newValue === 'object') {
+          if ((prop.field === 'add_note' || prop.field === 'add_element') && prop.newValue && typeof prop.newValue === 'object') {
             s.elements = [...s.elements, prop.newValue as CanvasElement];
+          }
+          if (prop.field === 'edit_element' && prop.targetElementId && prop.newValue && typeof prop.newValue === 'object') {
+            const patch = prop.newValue as Partial<CanvasElement>;
+            s.elements = s.elements.map((el) =>
+              el.id === prop.targetElementId ? { ...el, ...patch, id: el.id } : el
+            );
+          }
+          if (prop.field === 'delete_element' && prop.targetElementId) {
+            s.elements = s.elements.filter((el) => el.id !== prop.targetElementId);
           }
           nextSlides[idx] = s;
         }
@@ -955,17 +1236,19 @@ export default function WorkspaceStudioNew({
           setSheet(null);
           return;
         }
-        addElementToSlide({
-          id: `el_${Date.now()}`,
-          kind: 'photo',
-          x: 24,
-          y: 42,
-          w: 44,
-          h: 40,
-          imageUrl: reader.result,
-          text: file.name,
-        });
-        setSheet(null);
+        queueInsert(
+          {
+            id: `el_${Date.now()}`,
+            kind: 'photo',
+            x: 24,
+            y: 42,
+            w: 44,
+            h: 40,
+            imageUrl: reader.result,
+            text: file.name,
+          },
+          'Photo'
+        );
       }
     };
     reader.readAsDataURL(file);
@@ -978,28 +1261,37 @@ export default function WorkspaceStudioNew({
         setSketchMode(true);
         notify('Sketch mode ON — draw anywhere on canvas!');
       } else if (actionId === 'red_note') {
-        addElementToSlide({
-          id: `el_${Date.now()}`,
-          kind: 'red_note',
-          x: 16,
-          y: 48,
-          w: 38,
-          text: 'Design Note\n• Tap to edit',
-          color: '#ef4444',
-          fontSize: 11,
-        });
+        queueInsert(
+          {
+            id: `el_${Date.now()}`,
+            kind: 'red_note',
+            x: 16,
+            y: 48,
+            w: 38,
+            h: 22,
+            text: 'Design Note\n• Tap to edit',
+            color: '#ef4444',
+            fontSize: 11,
+            filled: false,
+          },
+          'Red Note'
+        );
       } else if (actionId === 'text') {
-        addElementToSlide({
-          id: `el_${Date.now()}`,
-          kind: 'text',
-          x: 20,
-          y: 52,
-          w: 42,
-          text: 'New text box',
-          color: STUDIO_THEMES[activeSlide.theme].text,
-          fontSize: 14,
-          bold: true,
-        });
+        queueInsert(
+          {
+            id: `el_${Date.now()}`,
+            kind: 'text',
+            x: 20,
+            y: 52,
+            w: 42,
+            h: 14,
+            text: 'New text box',
+            color: STUDIO_THEMES[activeSlide.theme].text,
+            fontSize: 14,
+            bold: true,
+          },
+          'Text Box'
+        );
       } else if (actionId === 'shape') setSheet('shapes');
       else if (actionId === 'chart') setSheet('charts');
       else if (actionId === 'photo') setSheet('photos');
@@ -1025,16 +1317,21 @@ export default function WorkspaceStudioNew({
     } else if (actionId === 'style') {
       setSheet('style');
     } else if (actionId === 'red_note') {
-      addElementToSlide({
-        id: `el_${Date.now()}`,
-        kind: 'red_note',
-        x: 52,
-        y: 48,
-        w: 36,
-        text: `${wheel.label || 'Note'}\n• Review specs`,
-        color: '#ef4444',
-        fontSize: 11,
-      });
+      queueInsert(
+        {
+          id: `el_${Date.now()}`,
+          kind: 'red_note',
+          x: 52,
+          y: 48,
+          w: 36,
+          h: 22,
+          text: `${wheel.label || 'Note'}\n• Review specs`,
+          color: '#ef4444',
+          fontSize: 11,
+          filled: false,
+        },
+        'Red Note'
+      );
     } else if (actionId === 'duplicate' && targetId) {
       const el = activeSlide.elements.find((x) => x.id === targetId);
       if (el) {
@@ -1054,16 +1351,7 @@ export default function WorkspaceStudioNew({
     } else if (actionId === 'export') {
       setSheet('export');
     } else if (actionId === 'delete' && targetId && targetId !== '__title__' && targetId !== '__subtitle__') {
-      setConfirmDelete({
-        title: 'Are you sure you want to delete?',
-        message: 'This removes the selected item from the slide.',
-        onConfirm: () => {
-          updateActiveSlide({ elements: activeSlide.elements.filter((x) => x.id !== targetId) });
-          setSelectedId(null);
-          setConfirmDelete(null);
-          notify('Deleted item');
-        },
-      });
+      requestDeleteElement(targetId);
     }
   };
 
@@ -1216,22 +1504,26 @@ export default function WorkspaceStudioNew({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setCollabTab('proposals');
-              setSheet('collaborate');
-            }}
-            aria-label="Proposals queue"
-            className="relative w-9 h-9 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] flex items-center justify-center cursor-pointer"
-          >
-            <i className="fa-solid fa-code-pull-request text-xs text-sky-300" />
-            {pendingProposals.length > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-amber-400 text-slate-950 text-[9.5px] font-black flex items-center justify-center">
-                {pendingProposals.length}
-              </span>
-            )}
-          </button>
+          {isHost && !isSolo && (
+            <button
+              type="button"
+              onClick={() => setHostRequestsOpen((o) => !o)}
+              aria-label="Host edit requests"
+              className={`relative h-9 px-2.5 rounded-xl flex items-center gap-1.5 cursor-pointer border transition-all ${
+                hostRequestsOpen || pendingProposals.length > 0
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  : 'bg-white/[0.08] border-transparent text-sky-300 hover:bg-white/[0.16]'
+              }`}
+            >
+              <i className="fa-solid fa-inbox text-xs" />
+              <span className="text-[10.5px] font-extrabold hidden sm:inline">Requests</span>
+              {pendingProposals.length > 0 && (
+                <span className="min-w-[17px] h-[17px] px-1 rounded-full bg-amber-400 text-slate-950 text-[9.5px] font-black flex items-center justify-center">
+                  {pendingProposals.length}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -1378,65 +1670,135 @@ export default function WorkspaceStudioNew({
         </div>
       )}
 
-      {/* HOST APPROVAL BANNER (User 6 wants to change title → Accept / Reject!) */}
-      {pendingProposals.length > 0 && (
-        <div className="mx-3 mt-1.5 rounded-xl bg-amber-500/15 border border-amber-400/45 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-extrabold text-amber-200 truncate">
-              {pendingProposals[0].authorName} wants to edit:
-            </div>
-            <div className="text-[11px] text-white font-semibold truncate">
-              {pendingProposals[0].summary}
-            </div>
+      {/* HOST-ONLY PRIVATE REQUESTS TAB & POPOVER (Non-hosts never see this!) */}
+      {isHost && !isSolo && (pendingProposals.length > 0 || hostRequestsOpen) && (
+        <div className="relative z-40 mx-3 mt-1.5 shrink-0">
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setHostRequestsOpen((o) => !o)}
+              className="px-3 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/55 text-amber-100 text-[10.5px] font-extrabold flex items-center gap-1.5 cursor-pointer"
+            >
+              <i className="fa-solid fa-lock text-[9px] text-amber-300" />
+              <span>
+                {pendingProposals.length > 0
+                  ? `Host Requests (${pendingProposals.length})`
+                  : 'Host Requests'}
+              </span>
+              <i className={`fa-solid fa-chevron-${hostRequestsOpen ? 'up' : 'down'} text-[9px]`} />
+            </button>
           </div>
-          {isHost ? (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleDecideProposal(pendingProposals[0].id, 'accept')}
-                className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10.5px] font-black cursor-pointer"
-              >
-                Accept
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDecideProposal(pendingProposals[0].id, 'reject')}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-500/85 hover:bg-rose-500 text-white text-[10.5px] font-black cursor-pointer"
-              >
-                Reject
-              </button>
+          {hostRequestsOpen && (
+            <div className="absolute right-0 top-8 w-full max-w-[340px] max-h-64 overflow-y-auto rounded-2xl bg-[#101a2e]/98 border border-amber-400/45 shadow-2xl p-2.5 space-y-2 backdrop-blur-md">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                  Private — Only you see this
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHostRequestsOpen(false)}
+                  className="text-slate-400 hover:text-white text-xs cursor-pointer"
+                >
+                  <i className="fa-solid fa-xmark" />
+                </button>
+              </div>
+              {pendingProposals.length === 0 ? (
+                <div className="text-[11px] text-slate-400 text-center py-3">
+                  No pending change requests.
+                </div>
+              ) : (
+                pendingProposals.map((p) => (
+                  <div
+                    key={p.id}
+                    className="rounded-xl bg-[#18243a] border border-white/10 p-2.5 space-y-2"
+                  >
+                    <div className="text-[11px] text-white leading-snug">
+                      <span className="font-black text-amber-200">{p.authorName}</span>:{' '}
+                      <span className="text-slate-100 font-semibold">{p.summary}</span>
+                      <span className="text-slate-400 text-[10px]"> · Slide {p.slideIdx + 1}</span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleDecideProposal(p.id, 'accept')}
+                        className="flex-1 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10.5px] font-black cursor-pointer"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDecideProposal(p.id, 'reject')}
+                        className="flex-1 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[10.5px] font-black cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
-          ) : (
-            <span className="text-[10px] font-bold text-amber-200 shrink-0">Awaiting Host</span>
           )}
         </div>
       )}
 
       {/* CENTER STAGE */}
       <div className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
+        {pendingInsert && (
+          <div className="mx-3 mt-1.5 px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] font-extrabold text-sky-100 truncate">
+              <i className="fa-solid fa-crosshairs mr-1.5 text-sky-300" />
+              Tap anywhere on canvas to place {pendingInsert.kind === 'ruler' ? 'Ruler' : pendingInsert.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPendingInsert(null)}
+              className="px-2.5 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-black cursor-pointer shrink-0"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
         {sketchMode && (
-          <div className="mx-3 mt-1.5 px-3 py-1.5 rounded-xl bg-blue-600/25 border border-sky-400/40 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-extrabold text-sky-200">Sketch ON</span>
+          <div className="mx-3 mt-1.5 px-3 py-1.5 rounded-xl bg-blue-600/25 border border-sky-400/40 flex items-center justify-between gap-2 shrink-0 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[10.5px] font-extrabold text-sky-200 shrink-0">Sketch ON</span>
+              <span className="hidden sm:inline text-[9.5px] text-sky-100/80 truncate">
+                Tap Done, then tap any line to delete
+              </span>
               {SWATCH_COLORS.slice(0, 6).map((c) => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setSketchColor(c)}
-                  className={`w-4 h-4 rounded-full border cursor-pointer ${
+                  className={`w-4 h-4 rounded-full border cursor-pointer shrink-0 ${
                     sketchColor === c ? 'border-white scale-110' : 'border-transparent'
                   }`}
                   style={{ background: c }}
                 />
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setSketchMode(false)}
-              className="px-2.5 py-0.5 rounded-lg bg-white text-slate-950 text-[10px] font-black cursor-pointer"
-            >
-              Done
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold cursor-pointer"
+                title="Undo last line"
+              >
+                <i className="fa-solid fa-rotate-left mr-1" />
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSketchMode(false);
+                  notify('Tap any drawn line or object to edit or delete it.');
+                }}
+                className="px-2.5 py-0.5 rounded-lg bg-white text-slate-950 text-[10px] font-black cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
           </div>
         )}
 
@@ -1453,7 +1815,16 @@ export default function WorkspaceStudioNew({
             sketchColor={sketchColor}
             sketchWidth={sketchWidth}
             selectedId={selectedId}
-            onSelectElement={setSelectedId}
+            showOptions={showOptions}
+            pendingInsert={Boolean(pendingInsert)}
+            pendingLabel={pendingInsert ? (pendingInsert.kind === 'ruler' ? 'Ruler' : pendingInsert.label) : undefined}
+            ruler={ruler}
+            rulerDraftLine={rulerDraftLine}
+            onPlacePending={handlePlacePending}
+            onSelectElement={(id, opts) => {
+              setSelectedId(id);
+              setShowOptions(Boolean(id && opts));
+            }}
             onCommitHistory={commitUndoSnapshot}
             onUpdateElement={handleUpdateElement}
             onEditElement={(el) => openEditorFor('element', el)}
@@ -1471,6 +1842,17 @@ export default function WorkspaceStudioNew({
                 pathPoints: pts,
               });
             }}
+            onUpdateRuler={(patch) => setRuler((prev) => (prev ? { ...prev, ...patch } : prev))}
+            onRulerLockToDraw={() => {
+              setRuler((prev) => (prev ? { ...prev, phase: 'draw' } : prev));
+              notify('Pencil ready! Drag along the ruler, then press ✓ to keep the line.');
+            }}
+            onRulerDraftChange={setRulerDraftLine}
+            onRulerConfirmLine={handleRulerConfirmLine}
+            onRulerCancel={() => {
+              setRuler(null);
+              setRulerDraftLine(null);
+            }}
             onTapTitle={() => openEditorFor('title')}
             onTapSubtitle={() => openEditorFor('subtitle')}
             onDoubleTapEmpty={(x, y) =>
@@ -1479,6 +1861,14 @@ export default function WorkspaceStudioNew({
             onDoubleTapObject={(id, label, x, y) =>
               setWheel({ open: true, mode: 'object', x, y, targetId: id, label })
             }
+            typeMode={typeMode}
+            typingDraft={typingDraft}
+            onTapToType={handleTapToType}
+            onTypingDraftChange={(text) =>
+              setTypingDraft((prev) => (prev ? { ...prev, text } : null))
+            }
+            onTypingDraftCommit={() => commitTypingDraft()}
+            onTypingDraftCancel={() => setTypingDraft(null)}
           />
         </div>
 
@@ -1490,62 +1880,144 @@ export default function WorkspaceStudioNew({
         )}
       </div>
 
-      {/* BOTTOM DOCKED TOOLBAR (Images 2 & 3!) */}
+      {/* BOTTOM DOCKED TOOLBAR — Minimal & clean in Personal Solo Mode (powered by personal double-tap Widget Wheel), full controls in Collab/Versus rooms */}
       <footer className="bg-[#0e1729] border-t border-white/[0.09] px-2.5 pt-2 pb-2.5 space-y-2 shrink-0">
-        {/* Quick-Add Bar */}
-        <div className="flex items-center justify-between gap-1 bg-[#142038] rounded-xl px-2 py-1.5 border border-white/[0.06] overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => {
-              setToolboxTab('shapes');
-              setSheet('toolbox');
-            }}
-            className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[10.5px] font-black flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <i className="fa-solid fa-plus text-[9px]" />
-            <span>ADD</span>
-          </button>
-          {[
-            { label: 'Aa', title: 'Text', onClick: () => addElementToSlide({ id: `el_${Date.now()}`, kind: 'text', x: 20, y: 54, w: 42, text: 'Double-tap to edit', color: STUDIO_THEMES[activeSlide.theme].text, fontSize: 13, bold: true }) },
-            { icon: 'fa-shapes', title: 'Shapes', onClick: () => setSheet('shapes') },
-            { icon: 'fa-image', title: 'Photo', onClick: () => setSheet('photos') },
-            { icon: 'fa-chart-column', title: 'Charts', onClick: () => setSheet('charts') },
-            { icon: 'fa-star', title: 'Icons', onClick: () => setSheet('icons') },
-            { icon: 'fa-pen-nib', title: 'Sketch', onClick: () => { setSketchMode((m) => !m); } },
-            { icon: 'fa-rotate-left', title: 'Undo', onClick: handleUndo },
-            { icon: 'fa-rotate-right', title: 'Redo', onClick: handleRedo },
-          ].map((btn) => (
-            <button
-              key={btn.title}
-              type="button"
-              onClick={btn.onClick}
-              title={btn.title}
-              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 text-xs font-extrabold shrink-0 cursor-pointer"
-            >
-              {btn.icon ? <i className={`fa-solid ${btn.icon}`} /> : btn.label}
-            </button>
-          ))}
-        </div>
+        {isSolo ? (
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setWheel({
+                    open: true,
+                    mode: selectedId ? 'object' : 'space',
+                    x: typeof window !== 'undefined' ? window.innerWidth / 2 : 190,
+                    y: typeof window !== 'undefined' ? window.innerHeight * 0.45 : 320,
+                    targetId: selectedId,
+                    label: selectedId ? 'Selected' : 'Personal Canvas',
+                  })
+                }
+                className="px-3 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-[11px] font-black flex items-center gap-1.5 shadow-[0_6px_18px_rgba(37,99,235,0.4)] cursor-pointer shrink-0"
+              >
+                <i className="fa-solid fa-circle-dot text-xs" />
+                <span>Wheel</span>
+              </button>
 
-        {/* Category Cards Row */}
-        <div className="grid grid-cols-4 gap-1.5">
-          {[
-            { icon: 'fa-palette', label: 'Design & Style', onClick: () => setSheet('style'), tint: 'text-sky-300' },
-            { icon: 'fa-toolbox', label: 'Tools (24+)', onClick: () => { setToolboxTab('shapes'); setSheet('toolbox'); }, tint: 'text-indigo-300' },
-            { icon: 'fa-users', label: 'Collaborate', onClick: () => { setCollabTab('chat'); setSheet('collaborate'); }, tint: 'text-emerald-300' },
-            { icon: 'fa-floppy-disk', label: 'Save & Share', onClick: () => setSheet('export'), tint: 'text-amber-300' },
-          ].map((c) => (
-            <button
-              key={c.label}
-              type="button"
-              onClick={c.onClick}
-              className="rounded-xl bg-[#16223a] hover:bg-[#1e2f50] border border-white/[0.07] py-2 px-1 flex flex-col items-center gap-0.5 cursor-pointer"
-            >
-              <i className={`fa-solid ${c.icon} text-xs ${c.tint}`} />
-              <span className="text-[9.5px] font-bold text-slate-100 truncate max-w-full">{c.label}</span>
-            </button>
-          ))}
-        </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !typeMode;
+                  if (!next && typingDraft) commitTypingDraft();
+                  setTypeMode(next);
+                  setSketchMode(false);
+                  setPendingInsert(null);
+                  if (next) notify('Tap anywhere on the slide to move cursor & type!');
+                }}
+                className={`px-3 py-2 rounded-xl text-[11px] font-black flex items-center gap-1.5 cursor-pointer shrink-0 border transition-colors ${
+                  typeMode
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                    : 'bg-white/[0.08] hover:bg-white/[0.16] text-sky-200 border-white/10'
+                }`}
+              >
+                <i className="fa-solid fa-i-cursor text-[11px]" />
+                <span>{typeMode ? 'Typing ON' : 'Type'}</span>
+              </button>
+            </div>
+
+            <span className="hidden sm:inline text-[10px] font-semibold text-sky-200/80 truncate">
+              {typeMode
+                ? 'Tap anywhere to type · Done to place'
+                : 'Double-tap canvas for tools · Tap any line to delete'}
+            </span>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectedId && selectedId !== '__title__' && selectedId !== '__subtitle__' && (
+                <button
+                  type="button"
+                  onClick={() => requestDeleteElement(selectedId)}
+                  className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-black cursor-pointer flex items-center gap-1"
+                >
+                  <i className="fa-solid fa-trash text-[10px]" />
+                  <span>Delete</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleUndo}
+                title="Undo"
+                className="w-8 h-8 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <i className="fa-solid fa-rotate-left text-xs" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheet('export')}
+                className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black cursor-pointer flex items-center gap-1"
+              >
+                <i className="fa-solid fa-floppy-disk text-[10px]" />
+                <span>Save / Post</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Quick-Add Bar */}
+            <div className="flex items-center justify-between gap-1 bg-[#142038] rounded-xl px-2 py-1.5 border border-white/[0.06] overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setToolboxTab('shapes');
+                  setSheet('toolbox');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[10.5px] font-black flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <i className="fa-solid fa-plus text-[9px]" />
+                <span>ADD</span>
+              </button>
+              {[
+                { label: 'Aa', title: 'Type Anywhere', onClick: () => { const next = !typeMode; if (!next && typingDraft) commitTypingDraft(); setTypeMode(next); setSketchMode(false); setPendingInsert(null); if (next) notify('Tap anywhere on canvas to move cursor & type!'); } },
+                { icon: 'fa-shapes', title: 'Shapes', onClick: () => setSheet('shapes') },
+                { icon: 'fa-ruler', title: 'Ruler', onClick: queueRuler },
+                { icon: 'fa-image', title: 'Photo', onClick: () => setSheet('photos') },
+                { icon: 'fa-chart-column', title: 'Charts', onClick: () => setSheet('charts') },
+                { icon: 'fa-star', title: 'Icons', onClick: () => setSheet('icons') },
+                { icon: 'fa-pen-nib', title: 'Sketch', onClick: () => { setTypeMode(false); setTypingDraft(null); setSketchMode((m) => !m); } },
+                { icon: 'fa-rotate-left', title: 'Undo', onClick: handleUndo },
+                { icon: 'fa-rotate-right', title: 'Redo', onClick: handleRedo },
+              ].map((btn) => (
+                <button
+                  key={btn.title}
+                  type="button"
+                  onClick={btn.onClick}
+                  title={btn.title}
+                  className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-slate-200 text-xs font-extrabold shrink-0 cursor-pointer"
+                >
+                  {btn.icon ? <i className={`fa-solid ${btn.icon}`} /> : btn.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Category Cards Row */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {[
+                { icon: 'fa-palette', label: 'Design & Style', onClick: () => setSheet('style'), tint: 'text-sky-300' },
+                { icon: 'fa-toolbox', label: 'Tools (24+)', onClick: () => { setToolboxTab('shapes'); setSheet('toolbox'); }, tint: 'text-indigo-300' },
+                { icon: 'fa-users', label: 'Collaborate', onClick: () => { setCollabTab('chat'); setSheet('collaborate'); }, tint: 'text-emerald-300' },
+                { icon: 'fa-floppy-disk', label: 'Save & Share', onClick: () => setSheet('export'), tint: 'text-amber-300' },
+              ].map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  onClick={c.onClick}
+                  className="rounded-xl bg-[#16223a] hover:bg-[#1e2f50] border border-white/[0.07] py-2 px-1 flex flex-col items-center gap-0.5 cursor-pointer"
+                >
+                  <i className={`fa-solid ${c.icon} text-xs ${c.tint}`} />
+                  <span className="text-[9.5px] font-bold text-slate-100 truncate max-w-full">{c.label}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         {/* Slide Strip */}
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
@@ -1556,6 +2028,9 @@ export default function WorkspaceStudioNew({
               onClick={() => {
                 setActiveSlideIdx(idx);
                 setSelectedId(null);
+                setShowOptions(false);
+                setRuler(null);
+                setRulerDraftLine(null);
               }}
               className={`shrink-0 px-3 py-1.5 rounded-lg border text-[10px] font-extrabold transition-all cursor-pointer ${
                 idx === activeSlideIdx
@@ -1736,6 +2211,28 @@ export default function WorkspaceStudioNew({
                       </label>
                     )}
 
+                    {(isShape || editingEl?.kind === 'red_note' || isIcon) && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0b1220] border border-white/10 px-3 py-2">
+                        <div>
+                          <div className="text-[11px] font-extrabold text-white">Background Fill</div>
+                          <div className="text-[10px] text-slate-400">
+                            {editFilled ? 'Filled — covers items behind it' : 'Transparent — see items behind it'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditFilled((f) => !f)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition-all ${
+                            editFilled
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white/10 text-slate-200 border border-white/20'
+                          }`}
+                        >
+                          {editFilled ? 'Filled ✓' : 'Fill'}
+                        </button>
+                      </div>
+                    )}
+
                     {editingEl && !isChart && !isPhoto && (
                       <div className="flex items-center gap-2 flex-wrap">
                         {editingEl.kind === 'text' && (
@@ -1785,7 +2282,7 @@ export default function WorkspaceStudioNew({
                         onClick={handleSaveTextEdit}
                         className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-black cursor-pointer"
                       >
-                        {!isHost && editField !== 'element' ? 'Submit for Host Approval' : 'Save Changes'}
+                        {!isHost ? 'Send for Owner Approval' : 'Save Changes'}
                       </button>
                       {editingEl && (
                         <button
@@ -1818,7 +2315,7 @@ export default function WorkspaceStudioNew({
                       type="button"
                       onClick={() => {
                         const isLine = sh.type === 'line' || sh.type === 'arrow';
-                        addElementToSlide(
+                        queueInsert(
                           isLine
                             ? {
                                 id: `el_${Date.now()}`,
@@ -1833,6 +2330,7 @@ export default function WorkspaceStudioNew({
                                 arrowHead: sh.type === 'arrow',
                                 lineStyle: 'solid',
                                 color: '#2563eb',
+                                filled: false,
                               }
                             : {
                                 id: `el_${Date.now()}`,
@@ -1845,9 +2343,10 @@ export default function WorkspaceStudioNew({
                                 color: '#2563eb',
                                 bgColor: '#2563eb',
                                 text: sh.type === 'process' ? 'Step 1' : '',
-                              }
+                                filled: false,
+                              },
+                          sh.label
                         );
-                        setSheet(null);
                       }}
                       className="rounded-xl bg-[#18243a] hover:bg-blue-600/40 border border-white/10 p-3 flex flex-col items-center gap-1.5 cursor-pointer"
                     >
@@ -1855,6 +2354,16 @@ export default function WorkspaceStudioNew({
                       <span className="text-[11px] font-bold">{sh.label}</span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={queueRuler}
+                    className="rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/45 p-3 flex flex-col items-center gap-1.5 cursor-pointer col-span-3"
+                  >
+                    <div className="flex items-center gap-2 text-amber-200">
+                      <i className="fa-solid fa-ruler text-base" />
+                      <span className="text-[11px] font-extrabold">Drafting Ruler (Draw Straight Lines)</span>
+                    </div>
+                  </button>
                 </div>
               )}
 
@@ -1892,7 +2401,7 @@ export default function WorkspaceStudioNew({
                           type="button"
                           onClick={() => {
                             const isLine = t === 'line' || t === 'arrow';
-                            addElementToSlide(
+                            queueInsert(
                               isLine
                                 ? {
                                     id: `el_${Date.now()}`,
@@ -1907,6 +2416,7 @@ export default function WorkspaceStudioNew({
                                     arrowHead: t === 'arrow',
                                     lineStyle: 'solid',
                                     color: '#3b82f6',
+                                    filled: false,
                                   }
                                 : {
                                     id: `el_${Date.now()}`,
@@ -1919,15 +2429,24 @@ export default function WorkspaceStudioNew({
                                     color: '#3b82f6',
                                     bgColor: '#3b82f6',
                                     text: t === 'process' ? 'Process' : '',
-                                  }
+                                    filled: false,
+                                  },
+                              t
                             );
-                            setSheet(null);
                           }}
                           className="p-2.5 rounded-xl bg-[#18243a] border border-white/10 text-[11px] font-bold capitalize cursor-pointer"
                         >
                           {t}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        onClick={queueRuler}
+                        className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[11px] font-extrabold cursor-pointer col-span-3"
+                      >
+                        <i className="fa-solid fa-ruler mr-1.5" />
+                        Drafting Ruler
+                      </button>
                     </div>
                   )}
 
@@ -1942,6 +2461,14 @@ export default function WorkspaceStudioNew({
                         className="w-full py-2.5 rounded-xl bg-blue-600 text-xs font-extrabold cursor-pointer"
                       >
                         Start Freehand Pen Tool
+                      </button>
+                      <button
+                        type="button"
+                        onClick={queueRuler}
+                        className="w-full py-2.5 rounded-xl bg-amber-500/20 border border-amber-400/45 text-amber-200 text-xs font-extrabold cursor-pointer"
+                      >
+                        <i className="fa-solid fa-ruler mr-1.5" />
+                        Place Ruler (Straight Line)
                       </button>
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] font-bold">Color:</span>
@@ -1960,8 +2487,8 @@ export default function WorkspaceStudioNew({
                     <div className="grid grid-cols-2 gap-2">
                       <button type="button" onClick={() => { openEditorFor('title'); }} className="p-3 rounded-xl bg-[#18243a] border border-white/10 text-xs font-bold cursor-pointer">Edit Main Title</button>
                       <button type="button" onClick={() => { openEditorFor('subtitle'); }} className="p-3 rounded-xl bg-[#18243a] border border-white/10 text-xs font-bold cursor-pointer">Edit Subtitle</button>
-                      <button type="button" onClick={() => { addElementToSlide({ id: `el_${Date.now()}`, kind: 'red_note', x: 18, y: 48, w: 38, text: 'Auto-Expanding Red Note\n• Tap to edit', color: '#ef4444', fontSize: 11 }); setSheet(null); }} className="p-3 rounded-xl bg-rose-500/20 border border-rose-400/50 text-xs font-bold text-rose-200 cursor-pointer">Red Outline Box</button>
-                      <button type="button" onClick={() => { addElementToSlide({ id: `el_${Date.now()}`, kind: 'text', x: 22, y: 52, w: 42, text: '• Bullet 1\n• Bullet 2', color: STUDIO_THEMES[activeSlide.theme].text, fontSize: 12 }); setSheet(null); }} className="p-3 rounded-xl bg-[#18243a] border border-white/10 text-xs font-bold cursor-pointer">Bullet List</button>
+                      <button type="button" onClick={() => queueInsert({ id: `el_${Date.now()}`, kind: 'red_note', x: 18, y: 48, w: 38, h: 22, text: 'Auto-Expanding Red Note\n• Tap to edit', color: '#ef4444', fontSize: 11, filled: false }, 'Red Note')} className="p-3 rounded-xl bg-rose-500/20 border border-rose-400/50 text-xs font-bold text-rose-200 cursor-pointer">Red Outline Box</button>
+                      <button type="button" onClick={() => queueInsert({ id: `el_${Date.now()}`, kind: 'text', x: 22, y: 52, w: 42, h: 16, text: '• Bullet 1\n• Bullet 2', color: STUDIO_THEMES[activeSlide.theme].text, fontSize: 12 }, 'Bullet List')} className="p-3 rounded-xl bg-[#18243a] border border-white/10 text-xs font-bold cursor-pointer">Bullet List</button>
                     </div>
                   )}
 
@@ -2011,7 +2538,7 @@ export default function WorkspaceStudioNew({
                         UPLOAD &amp; SYNC TO WORKSPACE
                       </button>
                       <button type="button" onClick={() => { setCollabTab('proposals'); setSheet('collaborate'); }} className="w-full py-2.5 rounded-xl bg-white/10 text-xs font-bold cursor-pointer">
-                        Compare &amp; Review Proposals ({pendingProposals.length})
+                        {isHost ? `Review Host Requests (${pendingProposals.length})` : 'Send Private Request to Host'}
                       </button>
                     </div>
                   )}
@@ -2045,23 +2572,25 @@ export default function WorkspaceStudioNew({
                   <button
                     type="button"
                     onClick={() => {
-                      addElementToSlide({
-                        id: `el_${Date.now()}`,
-                        kind: 'chart',
-                        x: 16,
-                        y: 42,
-                        w: 50,
-                        h: 44,
-                        chartKind,
-                        chartTitle,
-                        chartLabels: chartLabels.split(',').map((s) => s.trim()).filter(Boolean),
-                        chartValues: chartValues.split(',').map((s) => Number(s.trim()) || 0),
-                      });
-                      setSheet(null);
+                      queueInsert(
+                        {
+                          id: `el_${Date.now()}`,
+                          kind: 'chart',
+                          x: 16,
+                          y: 42,
+                          w: 50,
+                          h: 44,
+                          chartKind,
+                          chartTitle,
+                          chartLabels: chartLabels.split(',').map((s) => s.trim()).filter(Boolean),
+                          chartValues: chartValues.split(',').map((s) => Number(s.trim()) || 0),
+                        },
+                        `${chartKind.toUpperCase()} Chart`
+                      );
                     }}
                     className="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-black cursor-pointer"
                   >
-                    Insert Chart on Slide
+                    Place Chart on Slide
                   </button>
                 </div>
               )}
@@ -2090,16 +2619,20 @@ export default function WorkspaceStudioNew({
                         key={ic.icon}
                         type="button"
                         onClick={() => {
-                          addElementToSlide({
-                            id: `el_${Date.now()}`,
-                            kind: 'icon',
-                            x: 42,
-                            y: 50,
-                            w: 14,
-                            iconClass: ic.icon,
-                            color: '#2563eb',
-                          });
-                          setSheet(null);
+                          queueInsert(
+                            {
+                              id: `el_${Date.now()}`,
+                              kind: 'icon',
+                              x: 42,
+                              y: 50,
+                              w: 14,
+                              h: 18,
+                              iconClass: ic.icon,
+                              color: '#2563eb',
+                              filled: false,
+                            },
+                            ic.label
+                          );
                         }}
                         className="rounded-xl bg-[#18243a] hover:bg-blue-600/35 border border-white/10 p-2.5 flex flex-col items-center gap-1 cursor-pointer"
                       >
@@ -2206,7 +2739,7 @@ export default function WorkspaceStudioNew({
                     {([
                       ['invite', 'Invite'],
                       ['chat', 'Discuss'],
-                      ['proposals', `Edits (${pendingProposals.length})`],
+                      ['proposals', isHost ? `Requests (${pendingProposals.length})` : 'Request'],
                       ['history', 'History'],
                     ] as const).map(([id, label]) => (
                       <button
@@ -2345,32 +2878,39 @@ export default function WorkspaceStudioNew({
                         </button>
                       </div>
 
-                      <div className="space-y-2">
-                        {room.proposals.length === 0 ? (
-                          <div className="text-xs text-slate-400 text-center py-2">No change requests yet.</div>
-                        ) : (
-                          room.proposals.map((p) => (
-                            <div key={p.id} className="rounded-xl bg-[#18243a] border border-white/10 p-2.5 flex items-center justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-extrabold truncate">{p.authorName} · Slide {p.slideIdx + 1}</div>
-                                <div className="text-[11px] text-slate-300 truncate">{p.summary}</div>
-                              </div>
-                              {p.status === 'pending' && isHost ? (
-                                <div className="flex gap-1.5 shrink-0">
-                                  <button type="button" onClick={() => void handleDecideProposal(p.id, 'accept')} className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-[10px] font-black cursor-pointer">Accept</button>
-                                  <button type="button" onClick={() => void handleDecideProposal(p.id, 'reject')} className="px-2.5 py-1 rounded-lg bg-rose-500 text-white text-[10px] font-black cursor-pointer">Reject</button>
+                      {isHost ? (
+                        <div className="space-y-2">
+                          {room.proposals.length === 0 ? (
+                            <div className="text-xs text-slate-400 text-center py-2">No change requests yet.</div>
+                          ) : (
+                            room.proposals.map((p) => (
+                              <div key={p.id} className="rounded-xl bg-[#18243a] border border-white/10 p-2.5 flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-extrabold truncate">{p.authorName} · Slide {p.slideIdx + 1}</div>
+                                  <div className="text-[11px] text-slate-300 truncate">{p.summary}</div>
                                 </div>
-                              ) : (
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 ${
-                                  p.status === 'accepted' ? 'bg-emerald-500/20 text-emerald-300' : p.status === 'rejected' ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-200'
-                                }`}>
-                                  {p.status}
-                                </span>
-                              )}
-                            </div>
-                          ))
-                        )}
-                      </div>
+                                {p.status === 'pending' ? (
+                                  <div className="flex gap-1.5 shrink-0">
+                                    <button type="button" onClick={() => void handleDecideProposal(p.id, 'accept')} className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-[10px] font-black cursor-pointer">Accept</button>
+                                    <button type="button" onClick={() => void handleDecideProposal(p.id, 'reject')} className="px-2.5 py-1 rounded-lg bg-rose-500 text-white text-[10px] font-black cursor-pointer">Reject</button>
+                                  </div>
+                                ) : (
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shrink-0 ${
+                                    p.status === 'accepted' ? 'bg-emerald-500/20 text-emerald-300' : p.status === 'rejected' ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-200'
+                                  }`}>
+                                    {p.status}
+                                  </span>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-[#18243a] border border-white/10 p-3 text-[11px] text-slate-300">
+                          <i className="fa-solid fa-lock text-sky-300 mr-1.5" />
+                          Requests you submit go privately to the room host for review.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2414,6 +2954,24 @@ export default function WorkspaceStudioNew({
                   >
                     Save &amp; Sync Now
                   </button>
+                  {onPostToCompany && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSheet(null);
+                        onPostToCompany({
+                          title: room.title,
+                          body: `${activeSlide.title}${activeSlide.subtitle ? ` — ${activeSlide.subtitle}` : ''}\n(${room.slides.length} ${room.slides.length === 1 ? 'slide' : 'slides'} · Invite code: ${room.inviteCode})`,
+                          category: 'workspace',
+                          attachmentLabel: room.title,
+                        });
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-[#f4ebd4] hover:bg-[#eadcb8] text-[#171a21] text-xs font-black cursor-pointer"
+                    >
+                      <i className="fa-solid fa-share-nodes mr-1.5" />
+                      Post to {company.name}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleExportPptx()}

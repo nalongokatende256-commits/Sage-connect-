@@ -17,6 +17,7 @@ export interface CanvasElement {
   y2?: number; // % endpoint Y for lines/arrows
   arrowHead?: boolean;
   lineStyle?: 'solid' | 'dashed';
+  filled?: boolean;
   text?: string;
   color?: string;
   bgColor?: string;
@@ -33,6 +34,15 @@ export interface CanvasElement {
   chartLabels?: string[];
   chartValues?: number[];
   pathPoints?: { x: number; y: number }[];
+}
+
+export interface CanvasRulerState {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thickness: number;
+  phase: 'adjust' | 'draw';
 }
 
 export interface StudioSlide {
@@ -62,7 +72,17 @@ export interface CollabProposal {
   slideIdx: number;
   authorId: string;
   authorName: string;
-  field: 'title' | 'subtitle' | 'body' | 'theme' | 'add_note' | 'add_element' | 'slide_add';
+  field:
+    | 'title'
+    | 'subtitle'
+    | 'body'
+    | 'theme'
+    | 'add_note'
+    | 'add_element'
+    | 'edit_element'
+    | 'delete_element'
+    | 'slide_add';
+  targetElementId?: string;
   summary: string;
   newValue: unknown;
   previousValue?: unknown;
@@ -100,6 +120,7 @@ export interface CollabRoom {
   canvasType: CanvasType;
   hostId: string;
   hostName: string;
+  isHost?: boolean;
   participants: CollabParticipant[];
   slides: StudioSlide[];
   partnerCanvases: Record<string, CanvasElement[]>;
@@ -119,6 +140,7 @@ export interface CollabRoomSummary {
   canvasType: CanvasType;
   hostId: string;
   hostName: string;
+  isHost?: boolean;
   participantCount: number;
   pendingProposals: number;
   updatedAt: string;

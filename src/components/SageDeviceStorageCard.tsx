@@ -10,8 +10,8 @@ import {
   SAGE_FOLDER_NAME,
   SageFolderFileEntry,
   SageFolderStatus,
-  saveWorkspaceBackupToFolder,
   setAutoSyncEnabled,
+  setCustomFolderName,
 } from '../services/deviceFolderStorage';
 
 interface SageDeviceStorageCardProps {
@@ -22,8 +22,6 @@ interface SageDeviceStorageCardProps {
 }
 
 export default function SageDeviceStorageCard({
-  companyName,
-  getBackupPayload,
   onRestoreBackup,
   compact = false,
 }: SageDeviceStorageCardProps) {
@@ -31,12 +29,15 @@ export default function SageDeviceStorageCard({
   const [files, setFiles] = useState<SageFolderFileEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
+  const [showFolderNamePrompt, setShowFolderNamePrompt] = useState(false);
+  const [folderNameDraft, setFolderNameDraft] = useState(SAGE_FOLDER_NAME);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const info = await getConnectedFolderInfo();
     setStatus(info);
+    setFolderNameDraft((prev) => prev || info.folderName || SAGE_FOLDER_NAME);
     if (info.connected) {
       const list = await listSageConnectFiles();
       setFiles(list);
@@ -52,14 +53,31 @@ export default function SageDeviceStorageCard({
     return () => window.removeEventListener('sage-folder-status-changed', handler);
   }, [refresh]);
 
-  const handleConnect = async () => {
+  const handleOpenFolderPrompt = () => {
+    setErrorMsg(null);
+    setFeedback(null);
+    setFolderNameDraft(status?.folderName || SAGE_FOLDER_NAME);
+    setShowFolderNamePrompt(true);
+  };
+
+  // Triggered directly from user tap so showDirectoryPicker opens phone storage immediately
+  const handlePickStorageAndCreate = async () => {
+    const cleanName = folderNameDraft.trim() || SAGE_FOLDER_NAME;
     setBusy(true);
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const next = await connectSageConnectFolder();
+      if (!status?.supported) {
+        const saved = setCustomFolderName(cleanName);
+        setShowFolderNamePrompt(false);
+        setFeedback(`Folder label set to "${saved}". Every download will be tagged for this folder.`);
+        await refresh();
+        return;
+      }
+      const next = await connectSageConnectFolder(cleanName);
       setStatus(next);
-      setFeedback(`Connected to "${next.folderName}" folder on your device storage.`);
+      setShowFolderNamePrompt(false);
+      setFeedback(`Created & connected "${next.folderName}" on your device! Every download goes here.`);
       await refresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
@@ -87,21 +105,6 @@ export default function SageDeviceStorageCard({
     }
   };
 
-  const handleBackupNow = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setFeedback(null);
-    try {
-      const res = await saveWorkspaceBackupToFolder(getBackupPayload(), companyName);
-      setFeedback(res.message);
-      await refresh();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Backup failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleRestoreFromFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -112,7 +115,7 @@ export default function SageDeviceStorageCard({
       onRestoreBackup(parsed?.data ?? parsed);
       setFeedback(`Restored data from ${file.name}.`);
     } catch {
-      setErrorMsg('That file is not a valid Sage Connect backup JSON.');
+      setErrorMsg('That file is not a valid backup JSON.');
     }
   };
 
@@ -124,7 +127,7 @@ export default function SageDeviceStorageCard({
       const text = await file.text();
       const parsed = JSON.parse(text);
       onRestoreBackup(parsed?.data ?? parsed);
-      setFeedback(`Restored ${entry.name} from ${SAGE_FOLDER_NAME} folder.`);
+      setFeedback(`Restored ${entry.name} from ${status?.folderName || SAGE_FOLDER_NAME}.`);
     } catch {
       setErrorMsg('Unable to restore that backup file.');
     }
@@ -132,17 +135,24 @@ export default function SageDeviceStorageCard({
 
   if (!status) return null;
 
+  const activeName = status.folderName || SAGE_FOLDER_NAME;
+
   return (
     <div className="bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white rounded-2xl p-4 space-y-3 border border-slate-700/60 shadow-sm">
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-300 flex items-center justify-center shrink-0 text-base">
-            <i className="fa-solid fa-folder-open" />
-          </div>
+          <button
+            type="button"
+            onClick={handleOpenFolderPrompt}
+            title="Create or change your device folder"
+            className="w-10 h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shrink-0 text-base cursor-pointer shadow"
+          >
+            <i className="fa-solid fa-folder-plus" />
+          </button>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <h4 className="text-xs font-extrabold text-white tracking-tight">
-                {SAGE_FOLDER_NAME} Device Folder
+              <h4 className="text-xs font-extrabold text-white tracking-tight truncate">
+                {activeName} Folder
               </h4>
               <span
                 className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-full uppercase ${
@@ -164,10 +174,10 @@ export default function SageDeviceStorageCard({
             </div>
             <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
               {status.connected
-                ? `Saving directly to "${status.folderName}" (${files.length} files stored on your device). Files stay safe even if you uninstall the app.`
+                ? `Every download goes straight into "${activeName}" on your device (${files.length} files stored). Files stay safe even if you uninstall the app.`
                 : status.supported
-                ? 'Choose a location on your phone or PC to create your permanent "Sage Connect" folder. Everything saved remains even after uninstall.'
-                : 'Files you save download straight to your device storage under "Sage Connect - ..." and remain even after uninstall.'}
+                ? 'Tap the yellow button to open your phone storage, name your folder, and create it. Every download will always go into that folder.'
+                : `Every download is saved to your device storage under "${activeName} - ...". Tap the yellow button to rename it.`}
             </p>
           </div>
         </div>
@@ -191,16 +201,56 @@ export default function SageDeviceStorageCard({
         </div>
       )}
 
+      {/* Inline Folder Name Input & Immediate Storage Picker */}
+      {showFolderNamePrompt && (
+        <div className="rounded-xl bg-white/10 border border-amber-300/50 p-3 space-y-2">
+          <label className="block text-[11px] font-extrabold text-amber-200">
+            Name your folder on phone storage
+          </label>
+          <input
+            type="text"
+            value={folderNameDraft}
+            onChange={(e) => setFolderNameDraft(e.target.value)}
+            placeholder="e.g. My Sage Files"
+            autoFocus
+            className="w-full rounded-xl bg-slate-950/70 border border-amber-300/40 px-3 py-2 text-xs font-bold text-white outline-none focus:border-amber-300"
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePickStorageAndCreate()}
+              className="flex-1 py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+            >
+              {busy
+                ? 'Opening Storage…'
+                : status.supported
+                ? 'Open Storage & Create Folder'
+                : 'Save Folder Name'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFolderNamePrompt(false)}
+              className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-bold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-2">
-        {status.supported && !status.connected && !status.needsPermission && (
+        {!status.needsPermission && (
           <button
             type="button"
             disabled={busy}
-            onClick={() => void handleConnect()}
-            className="flex-1 min-w-[140px] bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold py-2 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+            onClick={handleOpenFolderPrompt}
+            className="flex-1 min-w-[160px] bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold py-2.5 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5 shadow"
           >
             <i className="fa-solid fa-folder-plus" />
-            <span>{busy ? 'Opening...' : 'Create Sage Connect Folder'}</span>
+            <span>
+              {status.connected ? 'Change / Name Folder' : 'Choose Storage & Name Folder'}
+            </span>
           </button>
         )}
 
@@ -209,25 +259,15 @@ export default function SageDeviceStorageCard({
             type="button"
             disabled={busy}
             onClick={() => void handleReconnect()}
-            className="flex-1 min-w-[140px] bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold py-2 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+            className="flex-1 min-w-[150px] bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold py-2.5 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5 shadow"
           >
             <i className="fa-solid fa-rotate" />
-            <span>Reconnect Folder</span>
+            <span>Reconnect {activeName}</span>
           </button>
         )}
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleBackupNow()}
-          className="flex-1 min-w-[120px] bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
-        >
-          <i className="fa-solid fa-floppy-disk" />
-          <span>Save Backup</span>
-        </button>
-
         {onRestoreBackup && (
-          <label className="bg-white/10 hover:bg-white/20 text-white text-xs font-bold py-2 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5">
+          <label className="bg-white/10 hover:bg-white/20 text-white text-xs font-bold py-2.5 px-3 rounded-xl cursor-pointer flex items-center justify-center gap-1.5">
             <i className="fa-solid fa-upload" />
             <span>Restore</span>
             <input
@@ -253,7 +293,7 @@ export default function SageDeviceStorageCard({
                 }}
                 className="accent-emerald-400"
               />
-              <span>Auto-save new files to {SAGE_FOLDER_NAME} folder</span>
+              <span>Always save downloads to "{activeName}"</span>
             </label>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -278,7 +318,7 @@ export default function SageDeviceStorageCard({
             <div className="bg-black/30 rounded-xl p-2 max-h-44 overflow-y-auto space-y-1">
               {files.length === 0 ? (
                 <div className="text-[11px] text-slate-400 text-center py-3">
-                  Folder created and ready with subfolders: Documents, Presentations, Chats, Finance, Media, Backups.
+                  Folder created and ready. Every file you download will appear here.
                 </div>
               ) : (
                 files.map((f) => (

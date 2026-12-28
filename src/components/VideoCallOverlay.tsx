@@ -19,6 +19,7 @@ interface VideoCallOverlayProps {
   outgoingTarget: { peer: MemberProfile; mode: CallMode } | null;
   incomingCall: CallSession | null;
   soundEnabled: boolean;
+  getToken?: () => Promise<string | null>;
   externalAction?: { callId: string; action: 'answer' | 'decline' } | null;
   onClearExternalAction?: () => void;
   onSwitchToMessage?: (peerId: string) => void;
@@ -41,8 +42,8 @@ const ICE_CONFIG: RTCConfiguration = {
         'stun:stun.l.google.com:19302',
         'stun:stun1.l.google.com:19302',
         'stun:stun2.l.google.com:19302',
+        'stun:global.stun.twilio.com:3478',
         'stun:stun.cloudflare.com:3478',
-        'stun:stun.getbaton.io:3478',
       ],
     },
   ],
@@ -77,6 +78,7 @@ export default function VideoCallOverlay({
   outgoingTarget,
   incomingCall,
   soundEnabled,
+  getToken,
   externalAction,
   onClearExternalAction,
   onSwitchToMessage,
@@ -89,6 +91,7 @@ export default function VideoCallOverlay({
   const [peerInfo, setPeerInfo] = useState<{
     id: string;
     name: string;
+    username?: string;
     initials: string;
     color: string;
   } | null>(null);
@@ -329,7 +332,7 @@ export default function VideoCallOverlay({
         onPlaybackBlocked: () => {
           setAudioPlayBlocked(true);
         },
-      });
+      }, getToken);
 
       relayClientRef.current = client;
       client.setWebRtcDirectActive(webrtcConnectedRef.current);
@@ -360,7 +363,7 @@ export default function VideoCallOverlay({
         }
       }, 2200);
     },
-    []
+    [getToken]
   );
 
   const tryPlayRemoteAudio = useCallback(() => {
@@ -971,6 +974,7 @@ export default function VideoCallOverlay({
     setPeerInfo({
       id: outgoingTarget.peer.id,
       name: outgoingTarget.peer.fullName,
+      username: outgoingTarget.peer.username,
       initials: outgoingTarget.peer.initials,
       color: outgoingTarget.peer.color,
     });
@@ -991,17 +995,10 @@ export default function VideoCallOverlay({
 
     void (async () => {
       const micPerm = await queryMediaPermState('microphone');
-      const camPerm =
-        outgoingTarget.mode === 'video' ? await queryMediaPermState('camera') : 'granted';
       if (cancelled) return;
-
-      // Only show pre-call prompt when browser explicitly reports 'prompt' or 'denied'.
-      // On Safari/iOS/Firefox ('unknown') or 'granted', start call directly inside user gesture!
-      if (
-        micPerm === 'prompt' ||
-        micPerm === 'denied' ||
-        (outgoingTarget.mode === 'video' && camPerm === 'prompt')
-      ) {
+      // Only pause on the permission screen when explicitly denied; otherwise start right away
+      // so the original user tap gesture stays intact for getUserMedia & audio playback!
+      if (micPerm === 'denied') {
         setPermIntent('outgoing');
         setPermError(null);
         setPhase('permission_prompt');
@@ -1497,6 +1494,7 @@ export default function VideoCallOverlay({
       setFacingMode(nextFacing);
       setCamOff(false);
       setHasLocalVideo(true);
+      relayClientRef.current?.updateMicStream(localStreamRef.current);
       bindMediaElements();
     } catch {
       setCallNotice('Only one camera available on this device.');
@@ -1721,7 +1719,12 @@ export default function VideoCallOverlay({
             {peerInfo?.initials || 'SC'}
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-extrabold truncate">{peerInfo?.name || 'Sage Connect Call'}</div>
+            <div className="text-sm font-extrabold truncate">
+              {peerInfo?.name || 'Sage Connect Call'}
+              {peerInfo?.username ? (
+                <span className="ml-1.5 text-[11px] font-bold text-sky-300">@{peerInfo.username}</span>
+              ) : null}
+            </div>
             <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -1853,6 +1856,9 @@ export default function VideoCallOverlay({
               </div>
             </div>
             <div className="text-base font-extrabold drop-shadow">{peerInfo?.name}</div>
+            {peerInfo?.username && (
+              <div className="text-[11px] font-bold text-sky-300 -mt-2">@{peerInfo.username}</div>
+            )}
             <div className="text-xs text-slate-200 max-w-xs drop-shadow">
               {phase === 'calling'
                 ? 'Ringing their Sage Connect app...'

@@ -10,6 +10,14 @@ import {
 } from '../firestoreService';
 import { CompanyInfo, MemberProfile, UserOrgMembership } from '../types';
 import { rememberAccount } from '../storage';
+import {
+  removeSavedSecretAccount,
+  readSavedSecretAccounts,
+  saveActiveSecretSession,
+  SavedSecretAccount,
+  storeBrowserPasswordCredential,
+  upsertSavedSecretAccount,
+} from '../services/savedSessions';
 import { SageCircuitMark } from './HomeVisuals';
 
 export interface SecretIdSessionPayload {
@@ -98,6 +106,7 @@ interface PublicDirectoryCompany {
 
 interface AuthPortalProps {
   firebaseUser: User | null;
+  preferAccountsView?: boolean;
   onOrgSelected: (payload: {
     org: CompanyInfo;
     member: MemberProfile;
@@ -108,6 +117,7 @@ interface AuthPortalProps {
 }
 
 type PortalView =
+  | 'accounts'
   | 'welcome'
   | 'login'
   | 'create1'
@@ -194,11 +204,21 @@ function downloadIdCardFile(params: {
 
 export default function AuthPortal({
   firebaseUser,
+  preferAccountsView = false,
   onOrgSelected,
   onSecretIdSession,
   onEnterGuest,
 }: AuthPortalProps) {
-  const [view, setView] = useState<PortalView>(() => (firebaseUser ? 'firebase_orgs' : 'welcome'));
+  const [savedAccounts, setSavedAccounts] = useState<SavedSecretAccount[]>(() =>
+    readSavedSecretAccounts()
+  );
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
+  const [view, setView] = useState<PortalView>(() => {
+    if (firebaseUser) return 'firebase_orgs';
+    const existing = readSavedSecretAccounts();
+    if (existing.length > 0 && (preferAccountsView || existing.length > 0)) return 'accounts';
+    return 'welcome';
+  });
   const [loginNameInput, setLoginNameInput] = useState('');
   const [secretIdInput, setSecretIdInput] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -206,6 +226,7 @@ export default function AuthPortal({
   const [showForgotHelp, setShowForgotHelp] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState<SavedSecretProfile[]>(() => readSavedSecretProfiles());
   const [savedBannerMsg, setSavedBannerMsg] = useState<string | null>(null);
+  const [browserAutofillSaved, setBrowserAutofillSaved] = useState(false);
   const loginPwRef = useRef<HTMLInputElement | null>(null);
 
   // Create Company (2-step wizard)
@@ -287,16 +308,18 @@ export default function AuthPortal({
     return () => window.clearInterval(id);
   }, [view, issuedCode]);
 
-  // Filter saved device profiles matching typed Full Name
+  // Filter saved device profiles matching typed Secret ID or Full Name
   const matchingSavedProfiles = useMemo(() => {
-    const q = loginNameInput.trim().toLowerCase();
-    if (!q) return savedProfiles.slice(0, 3);
+    const q = (secretIdInput || loginNameInput).trim().toLowerCase();
+    const qNorm = q.replace(/[\s-]+/g, '');
+    if (!q) return savedProfiles.slice(0, 4);
     return savedProfiles.filter(
       (p) =>
+        p.secretId.replace(/[\s-]+/g, '').toLowerCase().includes(qNorm) ||
         p.fullName.toLowerCase().includes(q) ||
         p.companyName.toLowerCase().includes(q)
     );
-  }, [loginNameInput, savedProfiles]);
+  }, [secretIdInput, loginNameInput, savedProfiles]);
 
   // Live uniqueness check for whichever registration username field is active
   const activeSignupUsername = view === 'create2' ? ownerUsername : view === 'apply' ? applyUsername : '';
@@ -425,12 +448,79 @@ export default function AuthPortal({
     }
   };
 
+  const handleQuickEnterAccount = async (acct: SavedSecretAccount) => {
+    setError(null);
+    setSwitchingAccountId(acct.memberId);
+    try {
+      const resp = await fetch('/api/auth/me', {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'SageConnect',
+          Authorization: `Bearer ${acct.token}`,
+        },
+      });
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => ({}))) as {
+          token?: string;
+          secretId?: string;
+          companyCode?: string;
+          company?: CompanyInfo;
+          member?: MemberProfile;
+        };
+        if (data.token && data.company && data.member) {
+          const payload: SecretIdSessionPayload = {
+            token: data.token,
+            secretId: data.secretId || acct.secretId || data.member.loginId || '',
+            companyCode: data.companyCode ?? acct.companyCode,
+            org: data.company,
+            member: data.member,
+          };
+          setSavedAccounts(upsertSavedSecretAccount(payload));
+          onSecretIdSession(payload);
+          return;
+        }
+      }
+      if (resp.status === 401) {
+        setSavedAccounts(removeSavedSecretAccount(acct.memberId));
+        setSecretIdInput(acct.secretId);
+        setLoginNameInput(acct.fullName);
+        setError(`Saved sign-in for ${acct.companyName} expired. Please enter your secret password once.`);
+        setView('login');
+        return;
+      }
+      // Temporary server issue — enter with saved session seamlessly
+      onSecretIdSession({
+        token: acct.token,
+        secretId: acct.secretId,
+        companyCode: acct.companyCode,
+        org: acct.org,
+        member: acct.member,
+      });
+    } catch {
+      // Offline — enter seamlessly with cached session
+      onSecretIdSession({
+        token: acct.token,
+        secretId: acct.secretId,
+        companyCode: acct.companyCode,
+        org: acct.org,
+        member: acct.member,
+      });
+    } finally {
+      setSwitchingAccountId(null);
+    }
+  };
+
   const handleSecretLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSavedBannerMsg(null);
-    if (loginNameInput.trim().length < 2) {
-      setError('Enter your full name to verify your account.');
+    if (!secretIdInput.trim()) {
+      setError('Enter your 15-digit secret number.');
+      return;
+    }
+    if (!loginPassword) {
+      setError('Enter your secret password.');
       return;
     }
     setSubmitting(true);
@@ -440,7 +530,7 @@ export default function AuthPortal({
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SageConnect' },
         body: JSON.stringify({
-          fullName: loginNameInput.trim(),
+          fullName: loginNameInput.trim() || undefined,
           secretId: secretIdInput.trim(),
           password: loginPassword,
         }),
@@ -454,15 +544,31 @@ export default function AuthPortal({
         error?: string;
       };
       if (!resp.ok || !data.token || !data.company || !data.member || !data.secretId) {
-        throw new Error(data.error || 'Name, secret number, or password did not match.');
+        throw new Error(data.error || 'Secret number or password did not match.');
       }
-      onSecretIdSession({
+      // Save profile + ask browser password manager to save Secret Key for keyboard autofill
+      setSavedProfiles(
+        saveSecretProfileLocally({
+          fullName: data.member.fullName,
+          companyName: data.company.name,
+          companyCode: data.companyCode,
+          secretId: data.secretId,
+        })
+      );
+      void storeBrowserPasswordCredential({
+        secretId: data.secretId,
+        password: loginPassword,
+        fullName: data.member.fullName,
+      });
+      const payload: SecretIdSessionPayload = {
         token: data.token,
         secretId: data.secretId,
         companyCode: data.companyCode,
         org: data.company,
         member: data.member,
-      });
+      };
+      setSavedAccounts(upsertSavedSecretAccount(payload));
+      onSecretIdSession(payload);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to sign in right now.');
     } finally {
@@ -566,13 +672,26 @@ export default function AuthPortal({
           throw new Error(data.error || 'Could not register your company.');
         }
         setCredentialsSavedOnSuccess(false);
-        setPendingSession({
+        setBrowserAutofillSaved(false);
+        const createdSession: SecretIdSessionPayload = {
           token: data.token,
           secretId: data.secretId,
           companyCode: data.companyCode,
           org: data.company,
           member: data.member,
-        });
+        };
+        // Persist immediately so refreshing the page never forgets the newly registered company!
+        saveActiveSecretSession(createdSession);
+        setSavedAccounts(upsertSavedSecretAccount(createdSession));
+        setSavedProfiles(
+          saveSecretProfileLocally({
+            fullName: data.member.fullName,
+            companyName: data.company.name,
+            companyCode: data.companyCode,
+            secretId: data.secretId,
+          })
+        );
+        setPendingSession(createdSession);
         setPendingAppRef(null);
         setIssuedCode(null);
         setView('company_success');
@@ -611,13 +730,25 @@ export default function AuthPortal({
           throw new Error(data.error || 'Could not submit application.');
         }
         setCredentialsSavedOnSuccess(false);
-        setPendingSession({
+        setBrowserAutofillSaved(false);
+        const appliedSession: SecretIdSessionPayload = {
           token: data.token,
           secretId: data.secretId,
           companyCode: data.companyCode,
           org: data.company,
           member: data.member,
-        });
+        };
+        saveActiveSecretSession(appliedSession);
+        setSavedAccounts(upsertSavedSecretAccount(appliedSession));
+        setSavedProfiles(
+          saveSecretProfileLocally({
+            fullName: data.member.fullName,
+            companyName: data.company.name,
+            companyCode: data.companyCode,
+            secretId: data.secretId,
+          })
+        );
+        setPendingSession(appliedSession);
         setPendingAppRef(data.applicationRef || null);
         setIssuedCode(null);
         setView('apply_success');
@@ -699,6 +830,148 @@ export default function AuthPortal({
       : null;
 
   const pwStrength = passwordStrength(view === 'apply' ? applyPassword : createPassword);
+
+  // ── 0. SAVED ACCOUNTS SWITCHER (Shown on Logout or Returning Device) ────────
+  if (view === 'accounts') {
+    return (
+      <div className="min-h-[100dvh] w-full flex items-center justify-center p-3 sm:p-6 bg-gradient-to-br from-[#e8f1fb] via-[#f4f8ff] to-[#e4f7f5]">
+        <div className="w-full max-w-[440px] rounded-[28px] overflow-hidden shadow-2xl border border-white/20 bg-gradient-to-b from-[#08152e] via-[#102956] to-[#0a3c4d] text-white flex flex-col max-h-[94dvh]">
+          <div className="px-6 pt-6 pb-4 text-center space-y-2 shrink-0">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-white/10 backdrop-blur border border-white/20 flex items-center justify-center shadow-xl">
+              <SageCircuitMark size={34} />
+            </div>
+            <div>
+              <h1 className="text-2xl font-black tracking-tight text-white">Your Accounts</h1>
+              <p className="text-xs text-sky-200/85 mt-0.5">
+                Tap any saved company to jump right back in.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-3 space-y-2.5">
+            {error && (
+              <div className="rounded-xl bg-rose-500/20 border border-rose-300/40 px-3 py-2 text-xs font-semibold text-rose-100 flex items-start gap-2">
+                <i className="fa-solid fa-circle-exclamation mt-0.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {savedAccounts.length === 0 ? (
+              <div className="rounded-2xl bg-white/[0.06] border border-white/10 p-5 text-center text-xs text-sky-100/80">
+                No saved accounts on this device yet. Add a company or sign in below.
+              </div>
+            ) : (
+              savedAccounts.map((acct) => {
+                const isLoading = switchingAccountId === acct.memberId;
+                return (
+                  <div
+                    key={acct.memberId}
+                    className="flex items-center gap-2 rounded-2xl bg-white/[0.09] hover:bg-white/[0.14] border border-white/15 hover:border-teal-300/50 p-2.5 transition-all"
+                  >
+                    <button
+                      type="button"
+                      disabled={Boolean(switchingAccountId)}
+                      onClick={() => void handleQuickEnterAccount(acct)}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer disabled:opacity-70"
+                    >
+                      <div
+                        className="w-11 h-11 rounded-xl flex items-center justify-center font-black text-sm text-white shadow-md shrink-0"
+                        style={{ backgroundColor: acct.color || '#2563eb' }}
+                      >
+                        {isLoading ? (
+                          <i className="fa-solid fa-spinner fa-spin text-xs" />
+                        ) : (
+                          acct.initials
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-black text-white truncate">
+                          {acct.companyName}
+                        </div>
+                        <div className="text-[11.5px] font-semibold text-sky-200 truncate">
+                          {acct.fullName}
+                          {acct.username ? ` · @${acct.username}` : ''}
+                        </div>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="text-[10px] font-bold text-teal-300 truncate">
+                            {acct.position || acct.role}
+                          </span>
+                          {acct.secretId && (
+                            <span className="text-[10px] font-mono text-slate-300/80 truncate">
+                              • {acct.secretId}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <i className="fa-solid fa-chevron-right text-xs text-sky-300/80 shrink-0 mr-1" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Remove ${acct.companyName} from this device`}
+                      onClick={() => {
+                        const updated = removeSavedSecretAccount(acct.memberId);
+                        setSavedAccounts(updated);
+                        if (updated.length === 0) setView('welcome');
+                      }}
+                      className="w-8 h-8 rounded-xl bg-white/5 hover:bg-rose-500/30 text-slate-300 hover:text-rose-100 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <i className="fa-solid fa-xmark text-xs" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="px-5 pt-3 pb-6 space-y-2.5 border-t border-white/10 bg-[#07142c]/70 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setView('create1');
+              }}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#3c4be6] via-[#4b94f0] to-[#1bc4b6] hover:brightness-110 text-white font-extrabold text-sm shadow-lg cursor-pointer flex items-center justify-center gap-2"
+            >
+              <i className="fa-solid fa-plus text-xs" />
+              <span>Add Company</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setView('login');
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
+              >
+                Use Secret Key
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setView('apply');
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
+              >
+                Apply / Join
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onEnterGuest('Guest User')}
+              className="w-full py-1.5 text-[11px] font-semibold text-sky-200/80 hover:text-white cursor-pointer"
+            >
+              Explore as Guest →
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ── 1. WELCOME HERO SCREEN (Sage Connect Brand Colors) ─────────────────────
   if (view === 'welcome') {
@@ -930,7 +1203,7 @@ export default function AuthPortal({
   // ── 2. SUCCESS CONFIRMATION CARDS (Company Registered / Application Submitted) ─
   if ((view === 'company_success' || view === 'apply_success') && pendingSession) {
     const isCompany = view === 'company_success';
-    const handleSaveCredentials = () => {
+    const handleSaveCredentials = async () => {
       const updated = saveSecretProfileLocally({
         fullName: pendingSession.member.fullName,
         companyName: pendingSession.org.name,
@@ -938,6 +1211,15 @@ export default function AuthPortal({
         secretId: pendingSession.secretId,
       });
       setSavedProfiles(updated);
+      saveActiveSecretSession(pendingSession);
+      setSavedAccounts(upsertSavedSecretAccount(pendingSession));
+      const pw = isCompany ? createPassword : applyPassword;
+      const storedInBrowser = await storeBrowserPasswordCredential({
+        secretId: pendingSession.secretId,
+        password: pw,
+        fullName: pendingSession.member.fullName,
+      });
+      setBrowserAutofillSaved(storedInBrowser);
       setCredentialsSavedOnSuccess(true);
     };
     return (
@@ -1024,23 +1306,27 @@ export default function AuthPortal({
 
             <button
               type="button"
-              onClick={handleSaveCredentials}
-              className={`w-full py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all ${
+              onClick={() => void handleSaveCredentials()}
+              className={`w-full py-3 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-all ${
                 credentialsSavedOnSuccess
                   ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200'
-                  : 'bg-sky-400/20 hover:bg-sky-400/30 border border-sky-300/40 text-sky-100'
+                  : 'bg-gradient-to-r from-amber-400 to-emerald-400 hover:brightness-105 text-slate-950 shadow-md'
               }`}
             >
-              <i className={`fa-solid ${credentialsSavedOnSuccess ? 'fa-circle-check' : 'fa-bookmark'}`} />
+              <i className={`fa-solid ${credentialsSavedOnSuccess ? 'fa-circle-check' : 'fa-floppy-disk'}`} />
               <span>
                 {credentialsSavedOnSuccess
-                  ? 'Saved! Type Your Name on Login to Recall'
-                  : 'Save My Credentials on This Device'}
+                  ? 'Saved! Secret Key Ready for Next Login'
+                  : 'Save Secret Key'}
               </span>
             </button>
 
             <p className="text-[10.5px] text-amber-200/95 leading-relaxed">
-              For your safety, only your name &amp; 15-digit code are saved on this device — you will still enter your private password.
+              {credentialsSavedOnSuccess
+                ? browserAutofillSaved
+                  ? 'Saved to your browser & device! Next time tap the 15-Digit Secret Number box and choose it above your keyboard.'
+                  : 'Saved on this device! Next time tap the 15-Digit Secret Number box or pick your company from Your Accounts.'
+                : 'You will stay logged in until you log out. Tap Save Secret Key so your key appears above your keyboard if you ever log in manually.'}
             </p>
           </div>
 
@@ -1088,7 +1374,7 @@ export default function AuthPortal({
               type="button"
               onClick={() => {
                 setError(null);
-                setView(view === 'create2' ? 'create1' : 'welcome');
+                setView(view === 'create2' ? 'create1' : savedAccounts.length > 0 ? 'accounts' : 'welcome');
               }}
               aria-label="Go back"
               className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer shrink-0"
@@ -1148,13 +1434,13 @@ export default function AuthPortal({
             </div>
           )}
 
-          {/* ── LOGIN WITH NAME + 15-DIGIT SECRET NUMBER + PASSWORD ── */}
+          {/* ── LOGIN WITH 15-DIGIT SECRET NUMBER + PASSWORD (Keyboard Autofill Ready) ── */}
           {view === 'login' && (
-            <form onSubmit={handleSecretLogin} className="space-y-3.5">
+            <form onSubmit={handleSecretLogin} autoComplete="on" className="space-y-3.5">
               <div className="text-center space-y-1">
                 <h2 className="text-lg font-black text-slate-900">Sign In Privately</h2>
                 <p className="text-[11.5px] text-slate-500">
-                  Enter your <span className="font-bold text-slate-700">Full Name</span>, <span className="font-bold text-slate-700">15-digit Secret Number</span> &amp; password.
+                  Tap the <span className="font-bold text-slate-700">15-Digit Secret Number</span> box to choose a saved key above your keyboard.
                 </p>
               </div>
 
@@ -1167,98 +1453,102 @@ export default function AuthPortal({
 
               <div className="space-y-2.5">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Your Full Name
-                  </label>
-                  <div className="relative">
-                    <i className="fa-solid fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      required
-                      autoComplete="name"
-                      value={loginNameInput}
-                      onChange={(e) => {
-                        setLoginNameInput(e.target.value);
-                        setSavedBannerMsg(null);
-                      }}
-                      placeholder="Type your name to find saved credentials"
-                      className="w-full rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-2.5 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:bg-white"
-                    />
-                  </div>
-
-                  {/* Tappable Saved Credentials Suggestions when typing your name */}
-                  {matchingSavedProfiles.length > 0 && (
-                    <div className="mt-1.5 space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400 px-1">
-                        Saved on this device — tap to fill
-                      </div>
-                      {matchingSavedProfiles.map((prof) => (
-                        <div
-                          key={prof.secretId}
-                          className="flex items-center gap-1.5 rounded-xl bg-sky-50 border border-sky-200 hover:border-blue-400 px-2.5 py-2 transition-colors"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLoginNameInput(prof.fullName);
-                              setSecretIdInput(prof.secretId);
-                              setSavedBannerMsg(`Filled ${prof.fullName} — now enter your secret password.`);
-                              window.setTimeout(() => loginPwRef.current?.focus(), 60);
-                            }}
-                            className="flex-1 min-w-0 text-left cursor-pointer"
-                          >
-                            <div className="text-xs font-extrabold text-slate-900 truncate">
-                              {prof.fullName}
-                              {prof.companyName ? ` · ${prof.companyName}` : ''}
-                            </div>
-                            <div className="text-[10.5px] font-mono font-bold text-blue-700 truncate">
-                              {prof.secretId}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove saved profile ${prof.fullName}`}
-                            onClick={() => setSavedProfiles(removeSavedSecretProfile(prof.secretId))}
-                            className="w-6 h-6 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer shrink-0"
-                          >
-                            <i className="fa-solid fa-xmark text-[10px]" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  <label htmlFor="sage-secret-id" className="block text-[11px] font-bold text-slate-700 mb-1">
                     15-Digit Secret Number
                   </label>
                   <div className="relative">
                     <i className="fa-solid fa-id-card text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
+                      id="sage-secret-id"
+                      name="username"
                       type="text"
                       required
+                      autoComplete="username"
                       autoCapitalize="characters"
                       autoCorrect="off"
                       spellCheck={false}
                       value={secretIdInput}
-                      onChange={(e) => setSecretIdInput(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        setSecretIdInput(e.target.value.toUpperCase());
+                        setSavedBannerMsg(null);
+                      }}
                       placeholder="12345-67890-12345"
                       className="w-full rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-2.5 text-sm font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:bg-white"
                     />
                   </div>
+
+                  {/* Tappable Saved Secret Keys strip (plus 1-tap Enter when a saved session exists) */}
+                  {matchingSavedProfiles.length > 0 && (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400 px-1">
+                        Saved secret keys — tap to paste
+                      </div>
+                      {matchingSavedProfiles.map((prof) => {
+                        const matchedAccount = savedAccounts.find(
+                          (a) =>
+                            a.secretId.replace(/[\s-]+/g, '').toUpperCase() ===
+                            prof.secretId.replace(/[\s-]+/g, '').toUpperCase()
+                        );
+                        return (
+                          <div
+                            key={prof.secretId}
+                            className="flex items-center gap-1.5 rounded-xl bg-sky-50 border border-sky-200 hover:border-blue-400 px-2.5 py-2 transition-colors"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSecretIdInput(prof.secretId);
+                                setLoginNameInput(prof.fullName);
+                                setSavedBannerMsg(`Pasted ${prof.secretId} — enter your password to sign in.`);
+                                window.setTimeout(() => loginPwRef.current?.focus(), 60);
+                              }}
+                              className="flex-1 min-w-0 text-left cursor-pointer"
+                            >
+                              <div className="text-xs font-mono font-black text-blue-700 truncate">
+                                {prof.secretId}
+                              </div>
+                              <div className="text-[10.5px] font-semibold text-slate-700 truncate">
+                                {prof.fullName}
+                                {prof.companyName ? ` · ${prof.companyName}` : ''}
+                              </div>
+                            </button>
+                            {matchedAccount && (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickEnterAccount(matchedAccount)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-extrabold cursor-pointer shrink-0"
+                              >
+                                Open
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Remove saved key ${prof.secretId}`}
+                              onClick={() => setSavedProfiles(removeSavedSecretProfile(prof.secretId))}
+                              className="w-6 h-6 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer shrink-0"
+                            >
+                              <i className="fa-solid fa-xmark text-[10px]" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  <label htmlFor="sage-secret-password" className="block text-[11px] font-bold text-slate-700 mb-1">
                     Secret Password
                   </label>
                   <div className="relative">
                     <i className="fa-solid fa-lock text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
+                      id="sage-secret-password"
+                      name="password"
                       ref={loginPwRef}
                       type={showLoginPw ? 'text' : 'password'}
                       required
+                      autoComplete="current-password"
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
                       placeholder="Enter your secret password"
@@ -1272,6 +1562,24 @@ export default function AuthPortal({
                     >
                       <i className={`fa-solid ${showLoginPw ? 'fa-eye-slash' : 'fa-eye'} text-xs`} />
                     </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="sage-login-name" className="block text-[11px] font-bold text-slate-500 mb-1">
+                    Your Full Name <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
+                  <div className="relative">
+                    <i className="fa-solid fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="sage-login-name"
+                      type="text"
+                      autoComplete="name"
+                      value={loginNameInput}
+                      onChange={(e) => setLoginNameInput(e.target.value)}
+                      placeholder="Optional — speeds up verification"
+                      className="w-full rounded-xl bg-slate-50 border border-slate-200 pl-9 pr-3 py-2 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:bg-white"
+                    />
                   </div>
                 </div>
               </div>
